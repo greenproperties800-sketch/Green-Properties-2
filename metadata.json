@@ -1,0 +1,6 @@
+{
+  "name": "GREEN Properties — Real Estate Marketplace & Escrow",
+  "description": "Verified Pakistani housing societies marketplace, property listings, and 100% agency escrow platform for greenproperties.pk.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

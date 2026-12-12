@@ -1,0 +1,364 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {SEED_LISTINGS, SEED_SOCIETIES} from '../data/seedData';
+import {OperationType, db, handleFirestoreError} from '../lib/firebase';
+import {clampStr} from '../lib/formatters';
+import {
+  BuyerLead,
+  HousingSociety,
+  LeadStatus,
+  ListingSellerContact,
+  ListingStatus,
+  PropertyListing,
+  RejectionTag,
+  VALIDATION_LIMITS,
+} from '../types/realestate';
+
+export async function fetchPublicSocieties(): Promise<HousingSociety[]> {
+  const path = 'societies';
+  try {
+    const q = query(collection(db, path), orderBy('name', 'asc'), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as HousingSociety);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchApprovedListings(): Promise<PropertyListing[]> {
+  const path = 'listings';
+  try {
+    const q = query(
+      collection(db, path),
+      where('isApproved', '==', true),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as PropertyListing);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchSellerOwnListings(uid: string): Promise<PropertyListing[]> {
+  const path = 'listings';
+  try {
+    const q = query(
+      collection(db, path),
+      where('sellerId', '==', uid),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as PropertyListing);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAdminAllListings(): Promise<PropertyListing[]> {
+  const path = 'listings';
+  try {
+    const q = query(collection(db, path), limit(150));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as PropertyListing);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAdminSellerContacts(): Promise<Record<string, ListingSellerContact>> {
+  const path = 'listingSellerContacts';
+  try {
+    const q = query(collection(db, path), limit(150));
+    const snap = await getDocs(q);
+    const map: Record<string, ListingSellerContact> = {};
+    snap.docs.forEach((d) => {
+      const data = d.data() as ListingSellerContact;
+      map[data.listingId] = data;
+    });
+    return map;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAdminLeads(): Promise<BuyerLead[]> {
+  const path = 'leads';
+  try {
+    const q = query(collection(db, path), limit(150));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as BuyerLead);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchBuyerLeads(uid: string): Promise<BuyerLead[]> {
+  const path = 'leads';
+  try {
+    const q = query(collection(db, path), where('buyerId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as BuyerLead);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createPropertySubmission(
+  listing: Omit<PropertyListing, 'createdAt' | 'updatedAt'>,
+  sellerContact: Omit<ListingSellerContact, 'createdAt' | 'updatedAt'>
+): Promise<void> {
+  const batch = writeBatch(db);
+  const listingRef = doc(db, 'listings', listing.id);
+  const contactRef = doc(db, 'listingSellerContacts', listing.id);
+
+  const sanitizedListing: PropertyListing = {
+    ...listing,
+    societyName: clampStr(listing.societyName, VALIDATION_LIMITS.societyNameMaxLength),
+    city: clampStr(listing.city, VALIDATION_LIMITS.cityMaxLength),
+    blockName: clampStr(listing.blockName, VALIDATION_LIMITS.blockNameMaxLength),
+    sizeLabel: clampStr(listing.sizeLabel, VALIDATION_LIMITS.sizeLabelMaxLength),
+    plotNumber: clampStr(listing.plotNumber, VALIDATION_LIMITS.plotNumberMaxLength),
+    description: clampStr(listing.description, VALIDATION_LIMITS.descriptionMaxLength),
+    photos: listing.photos.slice(0, VALIDATION_LIMITS.maxPhotos),
+    videoUrl: clampStr(listing.videoUrl, VALIDATION_LIMITS.videoUrlMaxLength),
+    mapsUrl: clampStr(listing.mapsUrl, VALIDATION_LIMITS.mapsUrlMaxLength),
+    rejectionReason: clampStr(listing.rejectionReason, VALIDATION_LIMITS.rejectionReasonMaxLength),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const sanitizedContact: ListingSellerContact = {
+    listingId: sellerContact.listingId,
+    sellerId: sellerContact.sellerId,
+    sellerName: clampStr(sellerContact.sellerName, VALIDATION_LIMITS.displayNameMaxLength) || 'Seller',
+    sellerPhone: clampStr(sellerContact.sellerPhone, VALIDATION_LIMITS.phoneMaxLength),
+    sellerEmail: clampStr(sellerContact.sellerEmail, VALIDATION_LIMITS.emailMaxLength),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  batch.set(listingRef, sanitizedListing);
+  batch.set(contactRef, sanitizedContact);
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `listings/${listing.id}`);
+  }
+}
+
+export async function adminSaveSociety(
+  society: Omit<HousingSociety, 'createdAt' | 'updatedAt'>,
+  isNew: boolean
+): Promise<void> {
+  const path = `societies/${society.id}`;
+  const ref = doc(db, 'societies', society.id);
+
+  const payload = {
+    ...society,
+    name: clampStr(society.name, VALIDATION_LIMITS.societyNameMaxLength),
+    city: clampStr(society.city, VALIDATION_LIMITS.cityMaxLength),
+    description: clampStr(society.description, VALIDATION_LIMITS.societyDescriptionMaxLength),
+    nocNumber: clampStr(society.nocNumber, VALIDATION_LIMITS.nocNumberMaxLength),
+    transferOffice: clampStr(society.transferOffice, VALIDATION_LIMITS.transferOfficeMaxLength),
+    helpline: clampStr(society.helpline, VALIDATION_LIMITS.helplineMaxLength),
+    developedBlocks: society.developedBlocks.slice(0, VALIDATION_LIMITS.maxBlocksPerList),
+    underDevelopedBlocks: society.underDevelopedBlocks.slice(0, VALIDATION_LIMITS.maxBlocksPerList),
+    agentName: clampStr(society.agentName, VALIDATION_LIMITS.agentNameMaxLength),
+    agentPhone: clampStr(society.agentPhone, VALIDATION_LIMITS.agentPhoneMaxLength),
+    agentDesignation: clampStr(society.agentDesignation, VALIDATION_LIMITS.agentDesignationMaxLength),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (isNew) {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteSociety(societyId: string): Promise<void> {
+  const path = `societies/${societyId}`;
+  try {
+    await deleteDoc(doc(db, 'societies', societyId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function adminSaveListing(
+  listing: Omit<PropertyListing, 'createdAt' | 'updatedAt'>,
+  isNew: boolean,
+  sellerContact?: Omit<ListingSellerContact, 'createdAt' | 'updatedAt'>
+): Promise<void> {
+  const path = `listings/${listing.id}`;
+  const listingRef = doc(db, 'listings', listing.id);
+
+  const sanitized = {
+    ...listing,
+    societyName: clampStr(listing.societyName, VALIDATION_LIMITS.societyNameMaxLength),
+    city: clampStr(listing.city, VALIDATION_LIMITS.cityMaxLength),
+    blockName: clampStr(listing.blockName, VALIDATION_LIMITS.blockNameMaxLength),
+    sizeLabel: clampStr(listing.sizeLabel, VALIDATION_LIMITS.sizeLabelMaxLength),
+    plotNumber: clampStr(listing.plotNumber, VALIDATION_LIMITS.plotNumberMaxLength),
+    description: clampStr(listing.description, VALIDATION_LIMITS.descriptionMaxLength),
+    photos: listing.photos.slice(0, VALIDATION_LIMITS.maxPhotos),
+    videoUrl: clampStr(listing.videoUrl, VALIDATION_LIMITS.videoUrlMaxLength),
+    mapsUrl: clampStr(listing.mapsUrl, VALIDATION_LIMITS.mapsUrlMaxLength),
+    rejectionReason: clampStr(listing.rejectionReason, VALIDATION_LIMITS.rejectionReasonMaxLength),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (isNew) {
+      const batch = writeBatch(db);
+      batch.set(listingRef, {
+        ...sanitized,
+        createdAt: serverTimestamp(),
+      });
+      if (sellerContact) {
+        batch.set(doc(db, 'listingSellerContacts', listing.id), {
+          ...sellerContact,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } else {
+      await updateDoc(listingRef, sanitized);
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function adminModerateListing(
+  listingId: string,
+  status: ListingStatus,
+  rejectionTags: RejectionTag[] = [],
+  rejectionReason = ''
+): Promise<void> {
+  const path = `listings/${listingId}`;
+  try {
+    await updateDoc(doc(db, 'listings', listingId), {
+      status,
+      isApproved: status === 'APPROVED',
+      isRejected: status === 'DISAPPROVED',
+      rejectionTags: status === 'DISAPPROVED' ? rejectionTags.slice(0, 10) : [],
+      rejectionReason:
+        status === 'DISAPPROVED'
+          ? clampStr(rejectionReason, VALIDATION_LIMITS.rejectionReasonMaxLength)
+          : '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteListing(listingId: string): Promise<void> {
+  const path = `listings/${listingId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'listings', listingId));
+    batch.delete(doc(db, 'listingSellerContacts', listingId));
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function submitBuyerLead(
+  lead: Omit<BuyerLead, 'status' | 'adminNotes' | 'createdAt' | 'updatedAt'>
+): Promise<void> {
+  const path = `leads/${lead.id}`;
+  try {
+    await setDoc(doc(db, 'leads', lead.id), {
+      ...lead,
+      listingSummary: clampStr(lead.listingSummary, 200),
+      societyName: clampStr(lead.societyName, VALIDATION_LIMITS.societyNameMaxLength),
+      buyerName: clampStr(lead.buyerName, VALIDATION_LIMITS.displayNameMaxLength),
+      buyerPhone: clampStr(lead.buyerPhone, VALIDATION_LIMITS.phoneMaxLength),
+      message: clampStr(lead.message, VALIDATION_LIMITS.leadMessageMaxLength),
+      status: 'NEW',
+      adminNotes: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function adminUpdateLeadStatus(
+  leadId: string,
+  status: LeadStatus,
+  adminNotes: string
+): Promise<void> {
+  const path = `leads/${leadId}`;
+  try {
+    await updateDoc(doc(db, 'leads', leadId), {
+      status,
+      adminNotes: clampStr(adminNotes, VALIDATION_LIMITS.adminNotesMaxLength),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function seedInitialMarketplaceData(adminUid: string): Promise<void> {
+  const batch = writeBatch(db);
+
+  for (const society of SEED_SOCIETIES) {
+    batch.set(doc(db, 'societies', society.id), {
+      ...society,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  for (const listing of SEED_LISTINGS) {
+    batch.set(doc(db, 'listings', listing.id), {
+      ...listing,
+      sellerId: adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'listingSellerContacts', listing.id), {
+      listingId: listing.id,
+      sellerId: adminUid,
+      sellerName: 'GREEN Properties Verified Escrow Portfolio',
+      sellerPhone: '+923008006322',
+      sellerEmail: 'greenproperties800@gmail.com',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'societies_and_listings_seed');
+  }
+}

@@ -1,0 +1,353 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'greenproperties800@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'email', 'phoneNumber', 'phoneVerified', 'role', 'authProvider', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'email', 'phoneNumber', 'phoneVerified', 'role', 'authProvider', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+      data.email is string && data.email.size() <= 160 &&
+      data.phoneNumber is string && data.phoneNumber.size() <= 20 &&
+      data.phoneVerified is bool &&
+      data.role in ['BUYER', 'SELLER', 'ADMIN'] &&
+      data.authProvider in ['google', 'facebook', 'phone'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSociety(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'city', 'description', 'isComingSoon', 'approvalAuthority',
+        'nocNumber', 'transferOffice', 'helpline', 'developedBlocks', 'underDevelopedBlocks',
+        'allowSellFlow', 'allowRentFlow', 'allowUnderDeveloped', 'allowPlotNumber',
+        'agentName', 'agentPhone', 'agentDesignation', 'liveCount', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'name', 'city', 'description', 'isComingSoon', 'approvalAuthority',
+        'nocNumber', 'transferOffice', 'helpline', 'developedBlocks', 'underDevelopedBlocks',
+        'allowSellFlow', 'allowRentFlow', 'allowUnderDeveloped', 'allowPlotNumber',
+        'agentName', 'agentPhone', 'agentDesignation', 'liveCount', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+      data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
+      data.description is string && data.description.size() <= 600 &&
+      data.isComingSoon is bool &&
+      data.approvalAuthority in [
+        'LDA Approved', 'RDA Approved', 'DHA Autonomous', 'CDA Approved',
+        'TMA Approved', 'FDA Approved', 'NOC Under Process'
+      ] &&
+      data.nocNumber is string && data.nocNumber.size() <= 80 &&
+      data.transferOffice is string && data.transferOffice.size() <= 200 &&
+      data.helpline is string && data.helpline.size() <= 30 &&
+      data.developedBlocks is list && data.developedBlocks.size() <= 40 &&
+      (data.developedBlocks.size() == 0 || data.developedBlocks[0] is string) &&
+      data.underDevelopedBlocks is list && data.underDevelopedBlocks.size() <= 40 &&
+      (data.underDevelopedBlocks.size() == 0 || data.underDevelopedBlocks[0] is string) &&
+      data.allowSellFlow is bool &&
+      data.allowRentFlow is bool &&
+      data.allowUnderDeveloped is bool &&
+      data.allowPlotNumber is bool &&
+      data.agentName is string && data.agentName.size() >= 2 && data.agentName.size() <= 80 &&
+      data.agentPhone is string && data.agentPhone.size() >= 6 && data.agentPhone.size() <= 25 &&
+      data.agentDesignation is string && data.agentDesignation.size() >= 2 && data.agentDesignation.size() <= 80 &&
+      data.liveCount is number && data.liveCount >= 0 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidListing(data) {
+      return data.keys().hasAll([
+        'id', 'societyId', 'societyName', 'city', 'purpose', 'areaStatus', 'blockName',
+        'category', 'propertyType', 'sizeLabel', 'plotNumber', 'pricePkr',
+        'landCostPkr', 'developmentChargesPkr', 'paidAmountPkr', 'description',
+        'photos', 'videoUrl', 'mapLat', 'mapLng', 'mapsUrl', 'sellerId',
+        'status', 'isApproved', 'isRejected', 'rejectionTags', 'rejectionReason',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'societyId', 'societyName', 'city', 'purpose', 'areaStatus', 'blockName',
+        'category', 'propertyType', 'sizeLabel', 'plotNumber', 'pricePkr',
+        'landCostPkr', 'developmentChargesPkr', 'paidAmountPkr', 'description',
+        'photos', 'videoUrl', 'mapLat', 'mapLng', 'mapsUrl', 'sellerId',
+        'status', 'isApproved', 'isRejected', 'rejectionTags', 'rejectionReason',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.societyId) &&
+      isValidId(data.sellerId) &&
+      data.societyName is string && data.societyName.size() >= 2 && data.societyName.size() <= 120 &&
+      data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
+      data.purpose in ['SELL', 'RENT'] &&
+      data.areaStatus in ['DEVELOPED', 'UNDER_DEVELOPED'] &&
+      data.blockName is string && data.blockName.size() >= 1 && data.blockName.size() <= 80 &&
+      data.category in ['RESIDENTIAL', 'COMMERCIAL'] &&
+      data.propertyType in ['PLOT', 'HOUSE', 'PLAZA', 'SHOP'] &&
+      data.sizeLabel is string && data.sizeLabel.size() >= 2 && data.sizeLabel.size() <= 40 &&
+      data.plotNumber is string && data.plotNumber.size() <= 40 &&
+      data.pricePkr is number && data.pricePkr >= 0 &&
+      data.landCostPkr is number && data.landCostPkr >= 0 &&
+      data.developmentChargesPkr is number && data.developmentChargesPkr >= 0 &&
+      data.paidAmountPkr is number && data.paidAmountPkr >= 0 &&
+      data.description is string && data.description.size() <= 1500 &&
+      data.photos is list && data.photos.size() <= 5 &&
+      (data.photos.size() == 0 || data.photos[0] is string) &&
+      data.videoUrl is string && data.videoUrl.size() <= 2000 &&
+      data.mapLat is number &&
+      data.mapLng is number &&
+      data.mapsUrl is string && data.mapsUrl.size() <= 300 &&
+      data.status in ['PENDING', 'APPROVED', 'DISAPPROVED'] &&
+      data.isApproved is bool &&
+      data.isRejected is bool &&
+      data.rejectionTags is list && data.rejectionTags.size() <= 10 &&
+      (data.rejectionTags.size() == 0 || data.rejectionTags[0] is string) &&
+      data.rejectionReason is string && data.rejectionReason.size() <= 500 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSellerContact(data) {
+      return data.keys().hasAll([
+        'listingId', 'sellerId', 'sellerName', 'sellerPhone', 'sellerEmail', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'listingId', 'sellerId', 'sellerName', 'sellerPhone', 'sellerEmail', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.listingId) &&
+      isValidId(data.sellerId) &&
+      data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 100 &&
+      data.sellerPhone is string && data.sellerPhone.size() >= 7 && data.sellerPhone.size() <= 20 &&
+      data.sellerEmail is string && data.sellerEmail.size() <= 160 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasAll([
+        'id', 'listingId', 'listingSummary', 'societyId', 'societyName',
+        'buyerId', 'buyerName', 'buyerPhone', 'message', 'status', 'adminNotes',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'listingId', 'listingSummary', 'societyId', 'societyName',
+        'buyerId', 'buyerName', 'buyerPhone', 'message', 'status', 'adminNotes',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.listingId) &&
+      isValidId(data.societyId) &&
+      isValidId(data.buyerId) &&
+      data.listingSummary is string && data.listingSummary.size() >= 2 && data.listingSummary.size() <= 200 &&
+      data.societyName is string && data.societyName.size() >= 2 && data.societyName.size() <= 120 &&
+      data.buyerName is string && data.buyerName.size() >= 2 && data.buyerName.size() <= 100 &&
+      data.buyerPhone is string && data.buyerPhone.size() >= 7 && data.buyerPhone.size() <= 20 &&
+      data.message is string && data.message.size() <= 600 &&
+      data.status in ['NEW', 'CONTACTED', 'VIEWING_SCHEDULED', 'DEAL_IN_PROGRESS', 'CLOSED'] &&
+      data.adminNotes is string && data.adminNotes.size() <= 1000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User Profiles (PII Isolated: owner or Admin only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        (incoming().role in ['BUYER', 'SELLER'] || isAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isSignedIn() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().role in ['BUYER', 'SELLER'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phoneNumber', 'phoneVerified', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 2. Housing Societies (Public read, Admin write)
+    match /societies/{societyId} {
+      allow get: if isValidId(societyId);
+      allow list: if true;
+      allow create: if isValidId(societyId) && isAdmin() &&
+        isValidSociety(incoming()) &&
+        incoming().id == societyId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(societyId) && isAdmin() &&
+        isValidSociety(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(societyId) && isAdmin();
+    }
+
+    // 3. Property Listings (Public approved-only read/list, Seller PENDING create/edit, Admin full control)
+    match /listings/{listingId} {
+      allow get: if isValidId(listingId) && (
+        existing().isApproved == true ||
+        (isSignedIn() && existing().sellerId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if existing().isApproved == true ||
+        (isSignedIn() && existing().sellerId == request.auth.uid) ||
+        isAdmin();
+      allow create: if isValidId(listingId) && isSignedIn() &&
+        isValidListing(incoming()) &&
+        incoming().id == listingId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/societies/$(incoming().societyId)) &&
+        (
+          isAdmin() ||
+          (
+            incoming().sellerId == request.auth.uid &&
+            incoming().status == 'PENDING' &&
+            incoming().isApproved == false &&
+            incoming().isRejected == false &&
+            incoming().rejectionTags.size() == 0 &&
+            incoming().rejectionReason == ''
+          )
+        );
+      allow update: if isValidId(listingId) && isSignedIn() &&
+        isValidListing(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().sellerId == existing().sellerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().sellerId == request.auth.uid &&
+            existing().status == 'PENDING' &&
+            incoming().status == 'PENDING' &&
+            incoming().isApproved == false &&
+            incoming().isRejected == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'blockName', 'sizeLabel', 'plotNumber', 'pricePkr',
+              'landCostPkr', 'developmentChargesPkr', 'paidAmountPkr',
+              'description', 'photos', 'videoUrl', 'mapLat', 'mapLng', 'mapsUrl', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(listingId) && isAdmin();
+    }
+
+    // 4. Listing Seller Contact Escrow Vault (Admin or listing seller ONLY)
+    match /listingSellerContacts/{listingId} {
+      allow get: if isValidId(listingId) && isSignedIn() && (
+        isAdmin() || existing().sellerId == request.auth.uid
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(listingId) && isSignedIn() &&
+        isValidSellerContact(incoming()) &&
+        incoming().listingId == listingId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || incoming().sellerId == request.auth.uid);
+      allow update: if isValidId(listingId) && isAdmin() &&
+        isValidSellerContact(incoming()) &&
+        incoming().listingId == existing().listingId &&
+        incoming().sellerId == existing().sellerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(listingId) && isAdmin();
+    }
+
+    // 5. Buyer Interest Leads (Agency Escrow CRM)
+    match /leads/{leadId} {
+      allow get: if isValidId(leadId) && isSignedIn() && (
+        isAdmin() || existing().buyerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || existing().buyerId == request.auth.uid
+      );
+      allow create: if isValidId(leadId) && isSignedIn() &&
+        isValidLead(incoming()) &&
+        incoming().id == leadId &&
+        incoming().buyerId == request.auth.uid &&
+        incoming().status == 'NEW' &&
+        incoming().adminNotes == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/listings/$(incoming().listingId));
+      allow update: if isValidId(leadId) && isAdmin() &&
+        isValidLead(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().buyerId == existing().buyerId &&
+        incoming().listingId == existing().listingId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(leadId) && isAdmin();
+    }
+
+    // 6. Admins Registry
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && isAdmin() &&
+        isValidAdminUser(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+  }
+}

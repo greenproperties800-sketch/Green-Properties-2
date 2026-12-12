@@ -1,0 +1,161 @@
+import {getDownloadURL, ref, uploadBytes} from 'firebase/storage';
+import {storage} from './firebase';
+import {ListingPurpose, VALIDATION_LIMITS} from '../types/realestate';
+
+export function formatPkrPrice(amount: number, purpose: ListingPurpose): string {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return 'Price on Call';
+  }
+
+  let formatted = '';
+  if (amount >= 10000000) {
+    const crore = amount / 10000000;
+    formatted = `PKR ${Number(crore.toFixed(2))} Crore`;
+  } else if (amount >= 100000) {
+    const lac = amount / 100000;
+    formatted = `PKR ${Number(lac.toFixed(2))} Lac`;
+  } else {
+    formatted = `PKR ${Math.round(amount).toLocaleString('en-PK')}`;
+  }
+
+  return purpose === 'RENT' ? `${formatted} / Month` : formatted;
+}
+
+export function formatCompactPkr(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return 'PKR 0';
+  if (amount >= 10000000) {
+    return `PKR ${Number((amount / 10000000).toFixed(2))} Cr`;
+  }
+  if (amount >= 100000) {
+    return `PKR ${Number((amount / 100000).toFixed(2))} Lac`;
+  }
+  return `PKR ${Math.round(amount).toLocaleString('en-PK')}`;
+}
+
+export function normalizePkPhone(raw: string): string | null {
+  const cleaned = raw.replace(/[\s\-()]/g, '').trim();
+  if (/^\+923\d{9}$/.test(cleaned)) return cleaned;
+  if (/^923\d{9}$/.test(cleaned)) return `+${cleaned}`;
+  if (/^03\d{9}$/.test(cleaned)) return `+92${cleaned.slice(1)}`;
+  return null;
+}
+
+export function isValidPkPhone(raw: string): boolean {
+  return normalizePkPhone(raw) !== null;
+}
+
+export function buildGoogleMapsUrl(lat: number, lng: number): string {
+  const safeLat = Number.isFinite(lat) ? lat : 31.4697;
+  const safeLng = Number.isFinite(lng) ? lng : 74.4094;
+  return `https://maps.google.com/?q=${safeLat.toFixed(6)},${safeLng.toFixed(6)}`;
+}
+
+export function parseCoordsFromMapsUrl(url: string): {lat: number; lng: number} | null {
+  const match = url.match(/(-?\d{1,2}\.\d+)[,\s]+(-?\d{1,3}\.\d+)/);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return {lat, lng};
+}
+
+export function sanitizeId(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return cleaned || `item-${Date.now()}`;
+}
+
+export function clampStr(val: string, maxLen: number): string {
+  return val.trim().slice(0, maxLen);
+}
+
+export async function compressImageToDataUrl(file: File, maxDim = 960, quality = 0.72): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const width = Math.max(1, Math.round(img.width * scale));
+      const height = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Canvas context unavailable'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      let dataUrl = canvas.toDataURL('image/jpeg', quality);
+      if (dataUrl.length > 90000) {
+        dataUrl = canvas.toDataURL('image/jpeg', 0.52);
+      }
+      resolve(dataUrl);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Failed to decode selected image.'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const res = await fetch(dataUrl);
+  return res.blob();
+}
+
+export async function uploadCompressedPhoto(
+  file: File,
+  listingId: string,
+  index: number
+): Promise<string> {
+  const compressedDataUrl = await compressImageToDataUrl(file);
+  try {
+    const blob = await dataUrlToBlob(compressedDataUrl);
+    const storageRef = ref(storage, `listings/${listingId}/photo_${index}_${Date.now()}.jpg`);
+    const uploadPromise = uploadBytes(storageRef, blob, {contentType: 'image/jpeg'}).then((snap) =>
+      getDownloadURL(snap.ref)
+    );
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('storage-timeout')), 4500)
+    );
+    return await Promise.race([uploadPromise, timeoutPromise]);
+  } catch {
+    return compressedDataUrl;
+  }
+}
+
+export async function uploadWalkthroughVideo(
+  file: File,
+  listingId: string
+): Promise<{url: string; note?: string}> {
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error('Walkthrough video must be under 25 MB.');
+  }
+  try {
+    const ext = file.name.split('.').pop()?.toLowerCase() || 'mp4';
+    const storageRef = ref(storage, `listings/${listingId}/walkthrough_${Date.now()}.${ext}`);
+    const uploadPromise = uploadBytes(storageRef, file, {
+      contentType: file.type || 'video/mp4',
+    }).then((snap) => getDownloadURL(snap.ref));
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('storage-timeout')), 8000)
+    );
+    const url = await Promise.race([uploadPromise, timeoutPromise]);
+    return {url};
+  } catch {
+    return {
+      url: '',
+      note: 'Firebase Storage bucket upload is unavailable in preview; listing saved without remote video stream.',
+    };
+  }
+}
+
+export function validateListingId(id: string): boolean {
+  return id.length >= 1 && id.length <= VALIDATION_LIMITS.idMaxLength && VALIDATION_LIMITS.idPattern.test(id);
+}

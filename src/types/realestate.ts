@@ -1,0 +1,153 @@
+export type UserRole = 'BUYER' | 'SELLER' | 'ADMIN';
+export type AuthProviderType = 'google' | 'facebook' | 'phone';
+
+export type ApprovalAuthority =
+  | 'LDA Approved'
+  | 'RDA Approved'
+  | 'DHA Autonomous'
+  | 'CDA Approved'
+  | 'TMA Approved'
+  | 'FDA Approved'
+  | 'NOC Under Process';
+
+export type ListingPurpose = 'SELL' | 'RENT';
+export type AreaStatus = 'DEVELOPED' | 'UNDER_DEVELOPED';
+export type PropertyCategory = 'RESIDENTIAL' | 'COMMERCIAL';
+export type PropertyType = 'PLOT' | 'HOUSE' | 'PLAZA' | 'SHOP';
+export type ListingStatus = 'PENDING' | 'APPROVED' | 'DISAPPROVED';
+
+export type RejectionTag =
+  | 'WATERMARK_PHONE_DETECTED'
+  | 'UNREALISTIC_PRICE'
+  | 'INVALID_LOCATION'
+  | 'UNCLEAR_MEDIA'
+  | 'DUPLICATE_SUBMISSION';
+
+export type LeadStatus =
+  | 'NEW'
+  | 'CONTACTED'
+  | 'VIEWING_SCHEDULED'
+  | 'DEAL_IN_PROGRESS'
+  | 'CLOSED';
+
+export const VALIDATION_LIMITS = {
+  idMaxLength: 128,
+  idPattern: /^[a-zA-Z0-9_-]+$/,
+  displayNameMaxLength: 100,
+  emailMaxLength: 160,
+  phoneMaxLength: 20,
+  societyNameMaxLength: 120,
+  cityMaxLength: 60,
+  descriptionMaxLength: 1500,
+  societyDescriptionMaxLength: 600,
+  nocNumberMaxLength: 80,
+  transferOfficeMaxLength: 200,
+  helplineMaxLength: 30,
+  agentNameMaxLength: 80,
+  agentPhoneMaxLength: 25,
+  agentDesignationMaxLength: 80,
+  blockNameMaxLength: 80,
+  sizeLabelMaxLength: 40,
+  plotNumberMaxLength: 40,
+  mapsUrlMaxLength: 300,
+  videoUrlMaxLength: 2000,
+  rejectionReasonMaxLength: 500,
+  maxPhotos: 5,
+  maxBlocksPerList: 40,
+  leadMessageMaxLength: 600,
+  adminNotesMaxLength: 1000,
+} as const;
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  phoneNumber: string;
+  phoneVerified: boolean;
+  role: UserRole;
+  authProvider: AuthProviderType;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface HousingSociety {
+  id: string;
+  name: string;
+  city: string;
+  description: string;
+  isComingSoon: boolean;
+  approvalAuthority: ApprovalAuthority;
+  nocNumber: string;
+  transferOffice: string;
+  helpline: string;
+  developedBlocks: string[];
+  underDevelopedBlocks: string[];
+  allowSellFlow: boolean;
+  allowRentFlow: boolean;
+  allowUnderDeveloped: boolean;
+  allowPlotNumber: boolean;
+  agentName: string;
+  agentPhone: string;
+  agentDesignation: string;
+  liveCount: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PropertyListing {
+  id: string;
+  societyId: string;
+  societyName: string;
+  city: string;
+  purpose: ListingPurpose;
+  areaStatus: AreaStatus;
+  blockName: string;
+  category: PropertyCategory;
+  propertyType: PropertyType;
+  sizeLabel: string;
+  plotNumber: string;
+  pricePkr: number;
+  landCostPkr: number;
+  developmentChargesPkr: number;
+  paidAmountPkr: number;
+  description: string;
+  photos: string[];
+  videoUrl: string;
+  mapLat: number;
+  mapLng: number;
+  mapsUrl: string;
+  sellerId: string;
+  status: ListingStatus;
+  isApproved: boolean;
+  isRejected: boolean;
+  rejectionTags: RejectionTag[];
+  rejectionReason: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ListingSellerContact {
+  listingId: string;
+  sellerId: string;
+  sellerName: string;
+  sellerPhone: string;
+  sellerEmail: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BuyerLead {
+  id: string;
+  listingId: string;
+  listingSummary: string;
+  societyId: string;
+  societyName: string;
+  buyerId: string;
+  buyerName: string;
+  buyerPhone: string;
+  message: string;
+  status: LeadStatus;
+  adminNotes: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}

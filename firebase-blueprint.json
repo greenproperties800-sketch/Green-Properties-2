@@ -1,0 +1,481 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated marketplace user profile with mandatory +92 phone verification.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "phoneNumber": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "phoneVerified": {
+          "type": "boolean"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["BUYER", "SELLER", "ADMIN"]
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google", "facebook", "phone"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "phoneNumber", "phoneVerified", "role", "authProvider", "createdAt", "updatedAt"]
+    },
+    "HousingSociety": {
+      "title": "HousingSociety",
+      "description": "Admin-managed Pakistani housing society with official credentials, blocks, SELL flow toggles, and assigned agent.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "isComingSoon": {
+          "type": "boolean"
+        },
+        "approvalAuthority": {
+          "type": "string",
+          "enum": ["LDA Approved", "RDA Approved", "DHA Autonomous", "CDA Approved", "TMA Approved", "FDA Approved", "NOC Under Process"]
+        },
+        "nocNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "transferOffice": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "helpline": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "developedBlocks": {
+          "type": "array"
+        },
+        "underDevelopedBlocks": {
+          "type": "array"
+        },
+        "allowSellFlow": {
+          "type": "boolean"
+        },
+        "allowRentFlow": {
+          "type": "boolean"
+        },
+        "allowUnderDeveloped": {
+          "type": "boolean"
+        },
+        "allowPlotNumber": {
+          "type": "boolean"
+        },
+        "agentName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "agentPhone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 25
+        },
+        "agentDesignation": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "liveCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "city",
+        "description",
+        "isComingSoon",
+        "approvalAuthority",
+        "nocNumber",
+        "transferOffice",
+        "helpline",
+        "developedBlocks",
+        "underDevelopedBlocks",
+        "allowSellFlow",
+        "allowRentFlow",
+        "allowUnderDeveloped",
+        "allowPlotNumber",
+        "agentName",
+        "agentPhone",
+        "agentDesignation",
+        "liveCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PropertyListing": {
+      "title": "PropertyListing",
+      "description": "Publicly queryable (when isApproved == true) property listing with seller PII stripped for 100% agency escrow privacy.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "purpose": {
+          "type": "string",
+          "enum": ["SELL", "RENT"]
+        },
+        "areaStatus": {
+          "type": "string",
+          "enum": ["DEVELOPED", "UNDER_DEVELOPED"]
+        },
+        "blockName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["RESIDENTIAL", "COMMERCIAL"]
+        },
+        "propertyType": {
+          "type": "string",
+          "enum": ["PLOT", "HOUSE", "PLAZA", "SHOP"]
+        },
+        "sizeLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "plotNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "pricePkr": {
+          "type": "number"
+        },
+        "landCostPkr": {
+          "type": "number"
+        },
+        "developmentChargesPkr": {
+          "type": "number"
+        },
+        "paidAmountPkr": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "photos": {
+          "type": "array"
+        },
+        "videoUrl": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "mapLat": {
+          "type": "number"
+        },
+        "mapLng": {
+          "type": "number"
+        },
+        "mapsUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "sellerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "APPROVED", "DISAPPROVED"]
+        },
+        "isApproved": {
+          "type": "boolean"
+        },
+        "isRejected": {
+          "type": "boolean"
+        },
+        "rejectionTags": {
+          "type": "array"
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "societyId",
+        "societyName",
+        "city",
+        "purpose",
+        "areaStatus",
+        "blockName",
+        "category",
+        "propertyType",
+        "sizeLabel",
+        "plotNumber",
+        "pricePkr",
+        "landCostPkr",
+        "developmentChargesPkr",
+        "paidAmountPkr",
+        "description",
+        "photos",
+        "videoUrl",
+        "mapLat",
+        "mapLng",
+        "mapsUrl",
+        "sellerId",
+        "status",
+        "isApproved",
+        "isRejected",
+        "rejectionTags",
+        "rejectionReason",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ListingSellerContact": {
+      "title": "ListingSellerContact",
+      "description": "Admin-and-owner-only escrow vault holding seller identity and phone number isolated from public listings.",
+      "type": "object",
+      "properties": {
+        "listingId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sellerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sellerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "sellerPhone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 20
+        },
+        "sellerEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["listingId", "sellerId", "sellerName", "sellerPhone", "sellerEmail", "createdAt", "updatedAt"]
+    },
+    "BuyerLead": {
+      "title": "BuyerLead",
+      "description": "Buyer interest escrow lead routed exclusively to Admin Escrow CRM.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "listingId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "listingSummary": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "societyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "buyerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "buyerPhone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 20
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "status": {
+          "type": "string",
+          "enum": ["NEW", "CONTACTED", "VIEWING_SCHEDULED", "DEAL_IN_PROGRESS", "CLOSED"]
+        },
+        "adminNotes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "listingId",
+        "listingSummary",
+        "societyId",
+        "societyName",
+        "buyerId",
+        "buyerName",
+        "buyerPhone",
+        "message",
+        "status",
+        "adminNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin marker record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles containing PII (phone, email) strictly readable only by owner or Admin."
+    },
+    "/societies/{societyId}": {
+      "schema": { "$ref": "#/entities/HousingSociety" },
+      "description": "Publicly readable Housing Societies catalog; write access restricted to Admin."
+    },
+    "/listings/{listingId}": {
+      "schema": { "$ref": "#/entities/PropertyListing" },
+      "description": "Marketplace property listings; public can read/list only when isApproved == true; sellers can read/create own PENDING listings; Admin has full control."
+    },
+    "/listingSellerContacts/{listingId}": {
+      "schema": { "$ref": "#/entities/ListingSellerContact" },
+      "description": "Escrow-isolated seller contact records readable only by Admin and the listing owner."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/BuyerLead" },
+      "description": "Buyer interest escrow leads routed directly to Admin Escrow CRM."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin authorization registry."
+    }
+  }
+}

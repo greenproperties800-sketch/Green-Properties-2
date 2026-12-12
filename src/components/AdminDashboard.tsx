@@ -1,0 +1,1805 @@
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  CheckCircle2,
+  ClipboardCheck,
+  Database,
+  Edit3,
+  Eye,
+  Film,
+  ImagePlus,
+  LayoutDashboard,
+  MapPin,
+  Phone,
+  Plus,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {useAuth} from '../contexts/AuthContext';
+import {OFFICIAL_ADMIN_EMAIL} from '../lib/firebase';
+import {
+  buildGoogleMapsUrl,
+  formatCompactPkr,
+  formatPkrPrice,
+  parseCoordsFromMapsUrl,
+  sanitizeId,
+  uploadCompressedPhoto,
+  uploadWalkthroughVideo,
+} from '../lib/formatters';
+import {
+  adminDeleteListing,
+  adminDeleteSociety,
+  adminModerateListing,
+  adminSaveListing,
+  adminSaveSociety,
+  adminUpdateLeadStatus,
+  fetchAdminAllListings,
+  fetchAdminLeads,
+  fetchAdminSellerContacts,
+  seedInitialMarketplaceData,
+} from '../services/marketplaceService';
+import {
+  ApprovalAuthority,
+  AreaStatus,
+  BuyerLead,
+  HousingSociety,
+  LeadStatus,
+  ListingPurpose,
+  ListingSellerContact,
+  ListingStatus,
+  PropertyCategory,
+  PropertyListing,
+  PropertyType,
+  RejectionTag,
+} from '../types/realestate';
+
+type AdminTab = 'overview' | 'audits' | 'inventory' | 'societies' | 'leads';
+type AuditFilterTab = 'PENDING' | 'DISAPPROVED' | 'APPROVED' | 'ALL';
+
+const REJECTION_TAGS: RejectionTag[] = [
+  'WATERMARK_PHONE_DETECTED',
+  'UNREALISTIC_PRICE',
+  'INVALID_LOCATION',
+  'UNCLEAR_MEDIA',
+  'DUPLICATE_SUBMISSION',
+];
+
+const APPROVAL_AUTHORITIES: ApprovalAuthority[] = [
+  'LDA Approved',
+  'RDA Approved',
+  'DHA Autonomous',
+  'CDA Approved',
+  'TMA Approved',
+  'FDA Approved',
+  'NOC Under Process',
+];
+
+const LEAD_STAGES: LeadStatus[] = [
+  'NEW',
+  'CONTACTED',
+  'VIEWING_SCHEDULED',
+  'DEAL_IN_PROGRESS',
+  'CLOSED',
+];
+
+interface AdminDashboardProps {
+  societies: HousingSociety[];
+  onCloseAdmin: () => void;
+  onRefreshPublic: () => Promise<void>;
+}
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  societies,
+  onCloseAdmin,
+  onRefreshPublic,
+}) => {
+  const {firebaseUser, isAdminFirebase, signInWithGoogle} = useAuth();
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [listings, setListings] = useState<PropertyListing[]>([]);
+  const [sellerContacts, setSellerContacts] = useState<Record<string, ListingSellerContact>>({});
+  const [leads, setLeads] = useState<BuyerLead[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [bannerMsg, setBannerMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Audits state
+  const [auditFilter, setAuditFilter] = useState<AuditFilterTab>('PENDING');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [inspectListing, setInspectListing] = useState<PropertyListing | null>(null);
+  const [disapproveTarget, setDisapproveTarget] = useState<PropertyListing | null>(null);
+  const [selectedTags, setSelectedTags] = useState<RejectionTag[]>([]);
+  const [rejectionReason, setRejectionReason] = useState('');
+
+  // Inventory filter & Editor state
+  const [invSearch, setInvSearch] = useState('');
+  const [invStatus, setInvStatus] = useState<'ALL' | ListingStatus>('ALL');
+  const [invSociety, setInvSociety] = useState('ALL');
+  const [invCategory, setInvCategory] = useState<'ALL' | PropertyCategory>('ALL');
+  const [editingListing, setEditingListing] = useState<PropertyListing | null>(null);
+  const [creatingListing, setCreatingListing] = useState(false);
+
+  // Society Editor state
+  const [editingSociety, setEditingSociety] = useState<HousingSociety | null>(null);
+  const [creatingSociety, setCreatingSociety] = useState(false);
+
+  // Leads CRM state
+  const [leadStageFilter, setLeadStageFilter] = useState<'ALL' | LeadStatus>('ALL');
+  const [leadNotesDraft, setLeadNotesDraft] = useState<Record<string, string>>({});
+
+  const loadAdminData = useCallback(async () => {
+    if (!isAdminFirebase) return;
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const [allListings, contacts, allLeads] = await Promise.all([
+        fetchAdminAllListings(),
+        fetchAdminSellerContacts(),
+        fetchAdminLeads(),
+      ]);
+      setListings(allListings);
+      setSellerContacts(contacts);
+      setLeads(allLeads);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load Admin Hub data.');
+    } finally {
+      setLoading(false);
+    }
+  }, [isAdminFirebase]);
+
+  useEffect(() => {
+    void loadAdminData();
+  }, [loadAdminData]);
+
+  const counts = useMemo(() => {
+    const pending = listings.filter((l) => l.status === 'PENDING').length;
+    const approved = listings.filter((l) => l.isApproved).length;
+    const disapproved = listings.filter((l) => l.status === 'DISAPPROVED').length;
+    return {
+      pending,
+      approved,
+      disapproved,
+      leads: leads.length,
+      societies: societies.length,
+    };
+  }, [listings, leads, societies]);
+
+  const handleSeedDatabase = async () => {
+    if (!firebaseUser) return;
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      await seedInitialMarketplaceData(firebaseUser.uid);
+      await onRefreshPublic();
+      await loadAdminData();
+      setBannerMsg('Official Pakistani Housing Societies and sample verified listings seeded into Cloud Firestore.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Seeding failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleApprove = async (listing: PropertyListing) => {
+    setErrorMsg('');
+    try {
+      await adminModerateListing(listing.id, 'APPROVED');
+      setBannerMsg(`Approved & pushed live: ${listing.sizeLabel} ${listing.propertyType} in ${listing.societyName}.`);
+      setInspectListing(null);
+      await Promise.all([loadAdminData(), onRefreshPublic()]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Approval failed.');
+    }
+  };
+
+  const handleDelist = async (listing: PropertyListing) => {
+    setErrorMsg('');
+    try {
+      await adminModerateListing(listing.id, 'PENDING');
+      setBannerMsg(`Delisted from live feed back to Pending Review.`);
+      await Promise.all([loadAdminData(), onRefreshPublic()]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Delist failed.');
+    }
+  };
+
+  const handleConfirmDisapprove = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!disapproveTarget) return;
+    try {
+      await adminModerateListing(
+        disapproveTarget.id,
+        'DISAPPROVED',
+        selectedTags,
+        rejectionReason
+      );
+      setDisapproveTarget(null);
+      setInspectListing(null);
+      setSelectedTags([]);
+      setRejectionReason('');
+      setBannerMsg('Submission marked DISAPPROVED with audit notes.');
+      await Promise.all([loadAdminData(), onRefreshPublic()]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Disapproval failed.');
+    }
+  };
+
+  const handleDeleteListing = async (listing: PropertyListing) => {
+    try {
+      await adminDeleteListing(listing.id);
+      setBannerMsg(`Deleted listing ${listing.id}.`);
+      await Promise.all([loadAdminData(), onRefreshPublic()]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Delete failed.');
+    }
+  };
+
+  const handleDeleteSociety = async (society: HousingSociety) => {
+    try {
+      await adminDeleteSociety(society.id);
+      setBannerMsg(`Removed housing society: ${society.name}.`);
+      await onRefreshPublic();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete society.');
+    }
+  };
+
+  const handleUpdateLead = async (lead: BuyerLead, nextStatus: LeadStatus) => {
+    const notes = leadNotesDraft[lead.id] ?? lead.adminNotes;
+    try {
+      await adminUpdateLeadStatus(lead.id, nextStatus, notes);
+      setBannerMsg(`Lead ${lead.id} updated to ${nextStatus}.`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update lead.');
+    }
+  };
+
+  const filteredAudits = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    return listings.filter((l) => {
+      if (auditFilter === 'PENDING' && l.status !== 'PENDING') return false;
+      if (auditFilter === 'DISAPPROVED' && l.status !== 'DISAPPROVED') return false;
+      if (auditFilter === 'APPROVED' && !l.isApproved) return false;
+      if (!q) return true;
+      return (
+        l.societyName.toLowerCase().includes(q) ||
+        l.blockName.toLowerCase().includes(q) ||
+        l.sizeLabel.toLowerCase().includes(q) ||
+        l.propertyType.toLowerCase().includes(q)
+      );
+    });
+  }, [listings, auditFilter, auditSearch]);
+
+  const filteredInventory = useMemo(() => {
+    const q = invSearch.trim().toLowerCase();
+    return listings.filter((l) => {
+      if (invStatus !== 'ALL' && l.status !== invStatus) return false;
+      if (invSociety !== 'ALL' && l.societyId !== invSociety) return false;
+      if (invCategory !== 'ALL' && l.category !== invCategory) return false;
+      if (!q) return true;
+      return (
+        l.societyName.toLowerCase().includes(q) ||
+        l.blockName.toLowerCase().includes(q) ||
+        l.plotNumber.toLowerCase().includes(q) ||
+        l.sizeLabel.toLowerCase().includes(q)
+      );
+    });
+  }, [listings, invSearch, invStatus, invSociety, invCategory]);
+
+  const filteredLeads = useMemo(() => {
+    if (leadStageFilter === 'ALL') return leads;
+    return leads.filter((l) => l.status === leadStageFilter);
+  }, [leads, leadStageFilter]);
+
+  return (
+    <div className="min-h-screen bg-[#F5F7F4]">
+      {/* Admin Top Banner */}
+      <div className="bg-[#0F3A1A] text-white border-b border-white/10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <ShieldCheck className="w-6 h-6 text-[#6BB11E]" />
+            <div>
+              <h1 className="text-base sm:text-lg font-extrabold tracking-tight">
+                GREEN PROPERTIES — Admin Control Hub
+              </h1>
+              <p className="text-xs text-white/75">
+                Official Account: {OFFICIAL_ADMIN_EMAIL} · 100% Escrow Inventory & Society Governance
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {societies.length === 0 && isAdminFirebase && (
+              <button
+                type="button"
+                onClick={() => void handleSeedDatabase()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#6BB11E] hover:bg-[#5ca016] text-white text-xs font-bold cursor-pointer"
+              >
+                <Database className="w-3.5 h-3.5" />
+                Seed Initial Societies & Listings
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onCloseAdmin}
+              className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Exit Admin Panel
+            </button>
+          </div>
+        </div>
+
+        {/* Admin Section Navigation */}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center gap-1 overflow-x-auto pb-0">
+          {(
+            [
+              {id: 'overview', label: 'Overview & KPIs', icon: LayoutDashboard},
+              {id: 'audits', label: `Audit Queue (${counts.pending})`, icon: ClipboardCheck},
+              {id: 'inventory', label: `Inventory (${listings.length})`, icon: Building2},
+              {id: 'societies', label: `Societies (${societies.length})`, icon: ShieldCheck},
+              {id: 'leads', label: `Escrow Leads (${leads.length})`, icon: Users},
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'border-[#6BB11E] text-white bg-white/5'
+                    : 'border-transparent text-white/75 hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+        {!isAdminFirebase && (
+          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <div>
+                <strong>Firebase Firestore Authorization Needed:</strong> You passed the server Admin gate. Link your Google session as{' '}
+                <span className="font-mono">{OFFICIAL_ADMIN_EMAIL}</span> to authorize live Cloud Firestore Admin reads & writes.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle('BUYER').then(() => loadAdminData())}
+              className="px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold whitespace-nowrap shrink-0"
+            >
+              Link Google ({OFFICIAL_ADMIN_EMAIL})
+            </button>
+          </div>
+        )}
+
+        {bannerMsg && (
+          <div className="p-3.5 rounded-xl bg-[#6BB11E]/15 border border-[#6BB11E]/35 text-xs font-semibold text-[#1F3B08] flex items-center justify-between gap-2">
+            <span>{bannerMsg}</span>
+            <button onClick={() => setBannerMsg('')} className="p-0.5">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-2">
+            <span>{errorMsg}</span>
+            <button onClick={() => setErrorMsg('')} className="p-0.5">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* 1. OVERVIEW & KPIs */}
+        {activeTab === 'overview' && (
+          <div className="space-y-5">
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+              {[
+                {label: 'Pending Audits', val: counts.pending, tab: 'audits' as AdminTab},
+                {label: 'Approved Live', val: counts.approved, tab: 'inventory' as AdminTab},
+                {label: 'Disapproved Posts', val: counts.disapproved, tab: 'audits' as AdminTab},
+                {label: 'Escrow Buyer Leads', val: counts.leads, tab: 'leads' as AdminTab},
+                {label: 'Housing Societies', val: counts.societies, tab: 'societies' as AdminTab},
+              ].map((kpi) => (
+                <button
+                  key={kpi.label}
+                  type="button"
+                  onClick={() => setActiveTab(kpi.tab)}
+                  className="bg-white rounded-2xl border border-[#1F3B08]/12 p-4 text-left hover:border-[#6BB11E] transition-colors cursor-pointer"
+                >
+                  <div className="text-xs font-medium text-[#5A6558]">{kpi.label}</div>
+                  <div className="mt-1 text-2xl font-extrabold text-[#1F3B08] tabular-nums">
+                    {kpi.val}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#111111]">Quick Administrative Actions</h2>
+                <p className="text-xs text-[#5A6558]">
+                  Manage pending seller submissions, society credentials, and active escrow deals.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('audits')}
+                  className="px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-semibold hover:bg-[#0F3A1A]"
+                >
+                  Review Pending Audits ({counts.pending})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('inventory');
+                    setCreatingListing(true);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-[#1F3B08] text-[#1F3B08] text-xs font-semibold hover:bg-[#F5F7F4]"
+                >
+                  + Add Property
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('societies');
+                    setCreatingSociety(true);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-[#1F3B08] text-[#1F3B08] text-xs font-semibold hover:bg-[#F5F7F4]"
+                >
+                  + Add Housing Society
+                </button>
+                {isAdminFirebase && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSeedDatabase()}
+                    className="px-4 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-[#111111] text-xs font-semibold hover:bg-[#E7EFE2]"
+                  >
+                    Sync Default Societies & Listings
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 2. APPROVE / DISAPPROVE SUBMISSIONS QUEUE */}
+        {activeTab === 'audits' && (
+          <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#F5F7F4] rounded-xl border border-[#1F3B08]/10">
+                {(
+                  [
+                    {id: 'PENDING', label: 'Pending Review'},
+                    {id: 'DISAPPROVED', label: 'Disapproved Posts'},
+                    {id: 'APPROVED', label: 'Approved Live'},
+                    {id: 'ALL', label: 'All Submissions'},
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setAuditFilter(t.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                      auditFilter === t.id
+                        ? 'bg-[#1F3B08] text-white'
+                        : 'text-[#5A6558] hover:text-[#111111]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-[#5A6558] absolute left-3 top-2.5" />
+                <input
+                  type="search"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="Search submissions..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs"
+                />
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="py-8 text-center text-xs text-[#5A6558]">Loading audit queue...</div>
+            ) : filteredAudits.length === 0 ? (
+              <div className="py-10 text-center text-sm text-[#5A6558]">
+                No property submissions in this queue.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#1F3B08]/10">
+                {filteredAudits.map((item) => {
+                  const contact = sellerContacts[item.id];
+                  return (
+                    <div
+                      key={item.id}
+                      className="py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold ${
+                              item.status === 'APPROVED'
+                                ? 'bg-[#6BB11E]/15 text-[#1F3B08]'
+                                : item.status === 'DISAPPROVED'
+                                ? 'bg-red-100 text-red-800'
+                                : 'bg-amber-100 text-amber-900'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                          <span className="font-semibold text-[#111111]">
+                            {item.societyName} · {item.blockName}
+                          </span>
+                          <span className="text-[#5A6558]">
+                            ({item.purpose} · {item.areaStatus} · {item.sizeLabel} {item.propertyType})
+                          </span>
+                        </div>
+                        <div className="text-sm font-bold text-[#1F3B08] tabular-nums">
+                          {formatPkrPrice(item.pricePkr, item.purpose)}
+                        </div>
+                        <div className="text-xs text-[#5A6558]">
+                          Seller (Private Escrow):{' '}
+                          <strong className="text-[#111111]">
+                            {contact?.sellerName || 'Owner'}
+                          </strong>{' '}
+                          ·{' '}
+                          <span className="font-mono text-[#1F3B08]">
+                            {contact?.sellerPhone || 'No phone recorded'}
+                          </span>
+                        </div>
+                        {item.status === 'DISAPPROVED' && item.rejectionTags.length > 0 && (
+                          <div className="text-[11px] text-red-700">
+                            Tags: {item.rejectionTags.join(', ')}
+                            {item.rejectionReason ? ` — ${item.rejectionReason}` : ''}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setInspectListing(item)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#1F3B08]/20 text-xs font-semibold text-[#111111] hover:bg-[#F5F7F4]"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Inspect Media & Info
+                        </button>
+                        {!item.isApproved ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleApprove(item)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1F3B08] text-white text-xs font-semibold hover:bg-[#0F3A1A]"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-[#6BB11E]" />
+                            Approve & Push Live
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleDelist(item)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-400 text-amber-900 text-xs font-semibold hover:bg-amber-50"
+                          >
+                            Delist from Live
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setDisapproveTarget(item)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          Disapprove
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingListing(item)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#1F3B08]/20 text-xs font-semibold text-[#1F3B08] hover:bg-[#F5F7F4]"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Edit
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 3. FULL MARKETPLACE INVENTORY MANAGER */}
+        {activeTab === 'inventory' && (
+          <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 flex-1">
+                <input
+                  type="search"
+                  value={invSearch}
+                  onChange={(e) => setInvSearch(e.target.value)}
+                  placeholder="Search block, plot, size..."
+                  className="px-3 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs"
+                />
+                <select
+                  value={invStatus}
+                  onChange={(e) => setInvStatus(e.target.value as 'ALL' | ListingStatus)}
+                  className="px-3 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs"
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="APPROVED">Approved Live</option>
+                  <option value="PENDING">Pending Review</option>
+                  <option value="DISAPPROVED">Disapproved</option>
+                </select>
+                <select
+                  value={invSociety}
+                  onChange={(e) => setInvSociety(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs"
+                >
+                  <option value="ALL">All Societies</option>
+                  {societies.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={invCategory}
+                  onChange={(e) => setInvCategory(e.target.value as 'ALL' | PropertyCategory)}
+                  className="px-3 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs"
+                >
+                  <option value="ALL">All Categories</option>
+                  <option value="RESIDENTIAL">Residential</option>
+                  <option value="COMMERCIAL">Commercial</option>
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setCreatingListing(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A] whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                Add New Property
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#1F3B08]/12 text-[#5A6558]">
+                    <th className="py-2.5 pr-3 font-semibold">Property</th>
+                    <th className="py-2.5 pr-3 font-semibold">Society & Block</th>
+                    <th className="py-2.5 pr-3 font-semibold">Status</th>
+                    <th className="py-2.5 pr-3 font-semibold text-right">PKR Price</th>
+                    <th className="py-2.5 pl-3 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1F3B08]/8">
+                  {filteredInventory.map((item) => (
+                    <tr key={item.id} className="hover:bg-[#F5F7F4]/70">
+                      <td className="py-3 pr-3 font-semibold text-[#111111]">
+                        {item.sizeLabel} {item.propertyType}
+                        <span className="block text-[11px] font-normal text-[#5A6558]">
+                          {item.purpose} · {item.areaStatus} · {item.category}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-3">
+                        <div className="font-medium text-[#111111]">{item.societyName}</div>
+                        <div className="text-[11px] text-[#5A6558]">
+                          {item.blockName}
+                          {item.plotNumber ? ` (${item.plotNumber})` : ''}
+                        </div>
+                      </td>
+                      <td className="py-3 pr-3">
+                        <span
+                          className={`px-2 py-0.5 rounded font-bold ${
+                            item.isApproved
+                              ? 'bg-[#6BB11E]/15 text-[#1F3B08]'
+                              : item.status === 'DISAPPROVED'
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-amber-100 text-amber-900'
+                          }`}
+                        >
+                          {item.status}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-3 text-right font-mono font-bold text-[#1F3B08] tabular-nums">
+                        {formatPkrPrice(item.pricePkr, item.purpose)}
+                      </td>
+                      <td className="py-3 pl-3 text-right whitespace-nowrap space-x-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            item.isApproved ? void handleDelist(item) : void handleApprove(item)
+                          }
+                          className="px-2.5 py-1 rounded border border-[#1F3B08]/20 text-[11px] font-semibold text-[#1F3B08] hover:bg-white"
+                        >
+                          {item.isApproved ? 'Delist' : 'Approve'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingListing(item)}
+                          className="px-2.5 py-1 rounded border border-[#1F3B08]/20 text-[11px] font-semibold text-[#111111] hover:bg-white"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteListing(item)}
+                          className="px-2.5 py-1 rounded border border-red-200 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 4. HOUSING SOCIETIES & CREDENTIALS MANAGER */}
+        {activeTab === 'societies' && (
+          <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-[#111111]">
+                  Housing Societies & Credentials Registry
+                </h2>
+                <p className="text-xs text-[#5A6558]">
+                  Configure NOC numbers, transfer offices, blocks, SELL flow toggles, and assigned society agents.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreatingSociety(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A]"
+              >
+                <Plus className="w-4 h-4" />
+                Add Housing Society
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {societies.map((soc) => (
+                <div
+                  key={soc.id}
+                  className="p-4 rounded-xl border border-[#1F3B08]/15 bg-[#F5F7F4]/50 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-[#111111]">
+                        {soc.name} ({soc.city})
+                      </h3>
+                      <span className="text-[11px] font-semibold text-[#1F3B08]">
+                        {soc.approvalAuthority}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#5A6558] font-mono">
+                      NOC: {soc.nocNumber} · Helpline: {soc.helpline}
+                    </div>
+                    <div className="text-xs text-[#111111]">
+                      Agent: <strong>{soc.agentName}</strong> ({soc.agentDesignation}) ·{' '}
+                      <span className="font-mono">{soc.agentPhone}</span>
+                    </div>
+                    <div className="text-[11px] text-[#5A6558]">
+                      Dev Blocks ({soc.developedBlocks.length}): {soc.developedBlocks.join(', ') || 'None'}
+                    </div>
+                    <div className="text-[11px] text-[#5A6558]">
+                      Under-Dev ({soc.underDevelopedBlocks.length}):{' '}
+                      {soc.underDevelopedBlocks.join(', ') || 'None'}
+                    </div>
+                    <div className="text-[11px] text-[#1F3B08] font-medium">
+                      Flows: {soc.allowSellFlow ? 'SELL ' : ''}
+                      {soc.allowRentFlow ? 'RENT ' : ''}
+                      {soc.allowUnderDeveloped ? 'UNDER-DEV ' : ''}
+                      {soc.isComingSoon ? '· COMING SOON' : ''}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#1F3B08]/10">
+                    <button
+                      type="button"
+                      onClick={() => setEditingSociety(soc)}
+                      className="px-3 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white text-xs font-semibold text-[#1F3B08]"
+                    >
+                      Edit Credentials & Blocks
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteSociety(soc)}
+                      className="px-3 py-1.5 rounded-lg border border-red-200 bg-white text-xs font-semibold text-red-700"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 5. ESCROW BUYER LEADS CRM */}
+        {activeTab === 'leads' && (
+          <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#111111]">
+                  Agency Escrow Buyer Leads CRM
+                </h2>
+                <p className="text-xs text-[#5A6558]">
+                  Coordinate buyer viewings and seller transfers through GREEN Properties Escrow.
+                </p>
+              </div>
+              <select
+                value={leadStageFilter}
+                onChange={(e) => setLeadStageFilter(e.target.value as 'ALL' | LeadStatus)}
+                className="px-3 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs font-semibold"
+              >
+                <option value="ALL">All Stages ({leads.length})</option>
+                {LEAD_STAGES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {filteredLeads.length === 0 ? (
+              <div className="py-10 text-center text-sm text-[#5A6558]">
+                No buyer interest leads in this stage yet.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredLeads.map((lead) => {
+                  const seller = sellerContacts[lead.listingId];
+                  return (
+                    <div
+                      key={lead.id}
+                      className="p-4 rounded-xl border border-[#1F3B08]/15 bg-[#F5F7F4]/50 space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold text-[#1F3B08]">
+                            {lead.societyName} — {lead.listingSummary}
+                          </div>
+                          <div className="text-xs text-[#5A6558] mt-0.5">
+                            Buyer: <strong className="text-[#111111]">{lead.buyerName}</strong> ·{' '}
+                            <span className="font-mono text-[#1F3B08]">{lead.buyerPhone}</span>
+                            {seller && (
+                              <>
+                                {' '}
+                                | Seller: <strong className="text-[#111111]">{seller.sellerName}</strong> ·{' '}
+                                <span className="font-mono text-[#1F3B08]">{seller.sellerPhone}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <select
+                          value={lead.status}
+                          onChange={(e) => void handleUpdateLead(lead, e.target.value as LeadStatus)}
+                          className="px-3 py-1.5 rounded-lg bg-white border border-[#1F3B08]/25 text-xs font-bold text-[#1F3B08]"
+                        >
+                          {LEAD_STAGES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <p className="text-xs text-[#111111] bg-white p-2.5 rounded-lg border border-[#1F3B08]/10">
+                        “{lead.message}”
+                      </p>
+
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={leadNotesDraft[lead.id] ?? lead.adminNotes}
+                          onChange={(e) =>
+                            setLeadNotesDraft((prev) => ({...prev, [lead.id]: e.target.value}))
+                          }
+                          placeholder="Internal escrow CRM notes (viewing date, token amount, NDC status)..."
+                          className="flex-1 px-3 py-2 rounded-lg bg-white border border-[#1F3B08]/15 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleUpdateLead(lead, lead.status)}
+                          className="px-4 py-2 rounded-lg bg-[#1F3B08] text-white text-xs font-semibold hover:bg-[#0F3A1A]"
+                        >
+                          Save Notes
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Inspect Submission Modal (Photos, Video, Maps, Private Seller PII, Financials) */}
+      {inspectListing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
+          <div className="w-full max-w-3xl bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden my-auto max-h-[90vh] flex flex-col">
+            <div className="px-6 py-4 bg-[#1F3B08] text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold">
+                  Inspect Submission — {inspectListing.societyName} ({inspectListing.blockName})
+                </h3>
+                <p className="text-xs text-white/80">
+                  {inspectListing.purpose} · {inspectListing.areaStatus} · {inspectListing.sizeLabel}{' '}
+                  {inspectListing.propertyType}
+                </p>
+              </div>
+              <button onClick={() => setInspectListing(null)} className="p-1 text-white/80 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4 text-xs">
+              {/* Seller Identity (Admin Only) */}
+              <div className="p-3.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[#5A6558] block">Verified Seller Contact (Hidden from Public)</span>
+                  <strong className="text-sm text-[#111111]">
+                    {sellerContacts[inspectListing.id]?.sellerName || 'Seller'}
+                  </strong>
+                </div>
+                <div className="font-mono text-sm font-bold text-[#1F3B08] flex items-center gap-1.5">
+                  <Phone className="w-4 h-4" />
+                  {sellerContacts[inspectListing.id]?.sellerPhone || 'Not provided'}
+                </div>
+              </div>
+
+              {/* Financial Details */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-xl border border-[#1F3B08]/15">
+                <div>
+                  <span className="text-[#5A6558] block">Asking / Rent</span>
+                  <strong className="text-sm text-[#1F3B08] tabular-nums">
+                    {formatPkrPrice(inspectListing.pricePkr, inspectListing.purpose)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[#5A6558] block">Land Cost</span>
+                  <strong className="text-sm tabular-nums">
+                    {formatCompactPkr(inspectListing.landCostPkr)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[#5A6558] block">Dev Charges</span>
+                  <strong className="text-sm tabular-nums">
+                    {formatCompactPkr(inspectListing.developmentChargesPkr)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[#5A6558] block">Paid Amount</span>
+                  <strong className="text-sm tabular-nums">
+                    {formatCompactPkr(inspectListing.paidAmountPkr)}
+                  </strong>
+                </div>
+              </div>
+
+              <p className="text-sm text-[#111111] leading-relaxed">{inspectListing.description}</p>
+
+              {/* Maps Verification Link */}
+              <a
+                href={inspectListing.mapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs font-semibold text-[#1F3B08]"
+              >
+                <MapPin className="w-4 h-4 text-[#6BB11E]" />
+                Verify Pin on Google Maps ({inspectListing.mapLat}, {inspectListing.mapLng})
+              </a>
+
+              {/* Uploaded Photos */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {inspectListing.photos.map((url, idx) => (
+                  <img
+                    key={idx}
+                    src={url}
+                    alt={`Submission photo ${idx + 1}`}
+                    referrerPolicy="no-referrer"
+                    className="w-full aspect-[4/3] object-cover rounded-xl border border-[#1F3B08]/15"
+                  />
+                ))}
+              </div>
+
+              {inspectListing.videoUrl && (
+                <video
+                  src={inspectListing.videoUrl}
+                  controls
+                  className="w-full max-h-64 rounded-xl bg-black"
+                />
+              )}
+            </div>
+
+            <div className="px-6 py-4 bg-[#F5F7F4] border-t border-[#1F3B08]/12 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDisapproveTarget(inspectListing)}
+                className="px-4 py-2 rounded-xl border border-red-300 bg-white text-red-700 text-xs font-bold hover:bg-red-50"
+              >
+                Disapprove with Reason
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleApprove(inspectListing)}
+                className="px-5 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A]"
+              >
+                Approve & Push Live
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Disapprove Modal with Selectable Tags */}
+      {disapproveTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
+          <form
+            onSubmit={handleConfirmDisapprove}
+            className="w-full max-w-md bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 bg-red-700 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <ShieldAlert className="w-4 h-4" />
+                Disapprove Submission
+              </div>
+              <button
+                type="button"
+                onClick={() => setDisapproveTarget(null)}
+                className="p-1 text-white/80 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-[#111111] mb-2">
+                  Select Compliance Tags
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {REJECTION_TAGS.map((tag) => {
+                    const active = selectedTags.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() =>
+                          setSelectedTags((prev) =>
+                            active ? prev.filter((t) => t !== tag) : [...prev, tag]
+                          )
+                        }
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-semibold border transition-colors ${
+                          active
+                            ? 'bg-red-700 text-white border-red-700'
+                            : 'bg-[#F5F7F4] text-[#111111] border-[#1F3B08]/15'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#111111] mb-1">
+                  Rejection Reason Note
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={rejectionReason}
+                  onChange={(e) => setRejectionReason(e.target.value)}
+                  placeholder="Explain the issue for the seller/audit log..."
+                  className="w-full px-3 py-2 rounded-xl border border-[#1F3B08]/20 text-xs"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDisapproveTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-[#1F3B08]/20 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-red-700 text-white text-xs font-bold hover:bg-red-800"
+                >
+                  Confirm Disapprove
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Admin Listing Create/Edit Modal */}
+      {(creatingListing || editingListing) && (
+        <AdminListingEditorModal
+          societies={societies}
+          existing={editingListing}
+          adminUid={firebaseUser?.uid || 'admin'}
+          onClose={() => {
+            setCreatingListing(false);
+            setEditingListing(null);
+          }}
+          onSaved={async () => {
+            setCreatingListing(false);
+            setEditingListing(null);
+            setBannerMsg('Inventory item saved successfully.');
+            await Promise.all([loadAdminData(), onRefreshPublic()]);
+          }}
+        />
+      )}
+
+      {/* Admin Society Create/Edit Modal */}
+      {(creatingSociety || editingSociety) && (
+        <AdminSocietyEditorModal
+          existing={editingSociety}
+          onClose={() => {
+            setCreatingSociety(false);
+            setEditingSociety(null);
+          }}
+          onSaved={async () => {
+            setCreatingSociety(false);
+            setEditingSociety(null);
+            setBannerMsg('Housing Society credentials & block schema saved.');
+            await onRefreshPublic();
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Admin Listing Full CRUD Modal                                              */
+/* -------------------------------------------------------------------------- */
+const AdminListingEditorModal: React.FC<{
+  societies: HousingSociety[];
+  existing: PropertyListing | null;
+  adminUid: string;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}> = ({societies, existing, adminUid, onClose, onSaved}) => {
+  const [societyId, setSocietyId] = useState(existing?.societyId || societies[0]?.id || '');
+  const [purpose, setPurpose] = useState<ListingPurpose>(existing?.purpose || 'SELL');
+  const [areaStatus, setAreaStatus] = useState<AreaStatus>(existing?.areaStatus || 'DEVELOPED');
+  const [blockName, setBlockName] = useState(existing?.blockName || '');
+  const [category, setCategory] = useState<PropertyCategory>(existing?.category || 'RESIDENTIAL');
+  const [propertyType, setPropertyType] = useState<PropertyType>(existing?.propertyType || 'HOUSE');
+  const [sizeLabel, setSizeLabel] = useState(existing?.sizeLabel || '5 Marla');
+  const [plotNumber, setPlotNumber] = useState(existing?.plotNumber || '');
+  const [pricePkr, setPricePkr] = useState(String(existing?.pricePkr || ''));
+  const [landCostPkr, setLandCostPkr] = useState(String(existing?.landCostPkr || 0));
+  const [devChargesPkr, setDevChargesPkr] = useState(String(existing?.developmentChargesPkr || 0));
+  const [paidAmountPkr, setPaidAmountPkr] = useState(String(existing?.paidAmountPkr || 0));
+  const [description, setDescription] = useState(existing?.description || '');
+  const [mapsUrl, setMapsUrl] = useState(
+    existing?.mapsUrl || 'https://maps.google.com/?q=31.469700,74.409400'
+  );
+  const [status, setStatus] = useState<ListingStatus>(existing?.status || 'APPROVED');
+  const [photos, setPhotos] = useState<string[]>(existing?.photos || []);
+  const [videoUrl, setVideoUrl] = useState(existing?.videoUrl || '');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const soc = societies.find((s) => s.id === societyId);
+
+  const handleAddPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []).slice(0, 5 - photos.length);
+    const id = existing?.id || `prop-${Date.now()}`;
+    const uploaded: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      uploaded.push(await uploadCompressedPhoto(files[i], id, photos.length + i));
+    }
+    setPhotos((prev) => [...prev, ...uploaded].slice(0, 5));
+    e.target.value = '';
+  };
+
+  const handleAddVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const id = existing?.id || `prop-${Date.now()}`;
+    const res = await uploadWalkthroughVideo(file, id);
+    if (res.url) setVideoUrl(res.url);
+    else if (res.note) setErr(res.note);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!soc) {
+      setErr('Select a Housing Society.');
+      return;
+    }
+    setSaving(true);
+    setErr('');
+    try {
+      const coords = parseCoordsFromMapsUrl(mapsUrl) || {lat: 31.4697, lng: 74.4094};
+      const id = existing?.id || `prop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await adminSaveListing(
+        {
+          id,
+          societyId: soc.id,
+          societyName: soc.name,
+          city: soc.city,
+          purpose,
+          areaStatus,
+          blockName: blockName.trim() || soc.developedBlocks[0] || 'Main Block',
+          category,
+          propertyType,
+          sizeLabel: sizeLabel.trim(),
+          plotNumber: plotNumber.trim(),
+          pricePkr: Number(pricePkr) || 0,
+          landCostPkr: Number(landCostPkr) || 0,
+          developmentChargesPkr: Number(devChargesPkr) || 0,
+          paidAmountPkr: Number(paidAmountPkr) || 0,
+          description: description.trim(),
+          photos,
+          videoUrl,
+          mapLat: coords.lat,
+          mapLng: coords.lng,
+          mapsUrl: mapsUrl.trim() || buildGoogleMapsUrl(coords.lat, coords.lng),
+          sellerId: existing?.sellerId || adminUid,
+          status,
+          isApproved: status === 'APPROVED',
+          isRejected: status === 'DISAPPROVED',
+          rejectionTags: existing?.rejectionTags || [],
+          rejectionReason: existing?.rejectionReason || '',
+        },
+        !existing,
+        !existing
+          ? {
+              listingId: id,
+              sellerId: adminUid,
+              sellerName: 'GREEN Properties Verified Desk',
+              sellerPhone: '+923008006322',
+              sellerEmail: OFFICIAL_ADMIN_EMAIL,
+            }
+          : undefined
+      );
+      await onSaved();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Save failed.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-2xl bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden my-auto max-h-[90vh] flex flex-col"
+      >
+        <div className="px-6 py-4 bg-[#1F3B08] text-white flex items-center justify-between">
+          <h3 className="text-base font-bold">
+            {existing ? 'Edit Inventory Property' : 'Add New Verified Property'}
+          </h3>
+          <button type="button" onClick={onClose} className="p-1 text-white/80 hover:text-white">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 overflow-y-auto space-y-4 text-xs">
+          {err && <div className="p-3 rounded-xl bg-red-50 text-red-700">{err}</div>}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Housing Society</label>
+              <select
+                value={societyId}
+                onChange={(e) => setSocietyId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              >
+                {societies.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.city})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Block Name</label>
+              <input
+                type="text"
+                required
+                value={blockName}
+                onChange={(e) => setBlockName(e.target.value)}
+                placeholder="e.g. Phase 6 - Block C"
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Purpose</label>
+              <select
+                value={purpose}
+                onChange={(e) => setPurpose(e.target.value as ListingPurpose)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              >
+                <option value="SELL">SELL</option>
+                <option value="RENT">RENT</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Area Status</label>
+              <select
+                value={areaStatus}
+                onChange={(e) => setAreaStatus(e.target.value as AreaStatus)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              >
+                <option value="DEVELOPED">DEVELOPED</option>
+                <option value="UNDER_DEVELOPED">UNDER_DEVELOPED</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Category</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as PropertyCategory)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              >
+                <option value="RESIDENTIAL">RESIDENTIAL</option>
+                <option value="COMMERCIAL">COMMERCIAL</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Property Type</label>
+              <select
+                value={propertyType}
+                onChange={(e) => setPropertyType(e.target.value as PropertyType)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              >
+                <option value="PLOT">PLOT</option>
+                <option value="HOUSE">HOUSE</option>
+                <option value="PLAZA">PLAZA</option>
+                <option value="SHOP">SHOP</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Size</label>
+              <input
+                type="text"
+                required
+                value={sizeLabel}
+                onChange={(e) => setSizeLabel(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Plot / Unit Number</label>
+              <input
+                type="text"
+                value={plotNumber}
+                onChange={(e) => setPlotNumber(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Asking Price / Monthly Rent (PKR)</label>
+              <input
+                type="number"
+                required
+                value={pricePkr}
+                onChange={(e) => setPricePkr(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Publication Status</label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value as ListingStatus)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              >
+                <option value="APPROVED">APPROVED (Live)</option>
+                <option value="PENDING">PENDING</option>
+                <option value="DISAPPROVED">DISAPPROVED</option>
+              </select>
+            </div>
+          </div>
+
+          {areaStatus === 'UNDER_DEVELOPED' && purpose === 'SELL' && (
+            <div className="grid grid-cols-3 gap-3 p-3 rounded-xl bg-[#F5F7F4]">
+              <div>
+                <label className="block font-semibold mb-1">Land Cost (PKR)</label>
+                <input
+                  type="number"
+                  value={landCostPkr}
+                  onChange={(e) => setLandCostPkr(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded border border-[#1F3B08]/20 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Dev Charges (PKR)</label>
+                <input
+                  type="number"
+                  value={devChargesPkr}
+                  onChange={(e) => setDevChargesPkr(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded border border-[#1F3B08]/20 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Paid Amount (PKR)</label>
+                <input
+                  type="number"
+                  value={paidAmountPkr}
+                  onChange={(e) => setPaidAmountPkr(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded border border-[#1F3B08]/20 bg-white"
+                />
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="block font-semibold mb-1">Google Maps Pin URL</label>
+            <input
+              type="url"
+              value={mapsUrl}
+              onChange={(e) => setMapsUrl(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold mb-1">Description</label>
+            <textarea
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+            />
+          </div>
+
+          <div className="space-y-2 p-3 rounded-xl bg-[#F5F7F4]">
+            <div className="flex items-center justify-between font-semibold">
+              <span>Photos ({photos.length}/5) & Video</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {photos.map((p, idx) => (
+                <div key={idx} className="relative w-16 h-12 rounded overflow-hidden border">
+                  <img src={p} alt="" className="w-full h-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => setPhotos((prev) => prev.filter((_, i) => i !== idx))}
+                    className="absolute top-0.5 right-0.5 bg-black/70 text-white p-0.5 rounded"
+                  >
+                    <Trash2 className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              ))}
+              {photos.length < 5 && (
+                <label className="w-16 h-12 rounded border border-dashed border-[#1F3B08]/30 bg-white flex items-center justify-center cursor-pointer">
+                  <ImagePlus className="w-4 h-4 text-[#1F3B08]" />
+                  <input type="file" accept="image/*" multiple onChange={handleAddPhotos} className="hidden" />
+                </label>
+              )}
+            </div>
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border bg-white cursor-pointer font-semibold text-[#1F3B08]">
+              <Film className="w-3.5 h-3.5" />
+              {videoUrl ? 'Replace Walkthrough Video' : 'Upload Walkthrough Video'}
+              <input type="file" accept="video/*" onChange={handleAddVideo} className="hidden" />
+            </label>
+          </div>
+        </div>
+
+        <div className="px-6 py-4 bg-[#F5F7F4] border-t border-[#1F3B08]/12 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl border text-xs font-semibold">
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-5 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A]"
+          >
+            {saving ? 'Saving...' : 'Save Property'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Admin Housing Society Editor Modal                                         */
+/* -------------------------------------------------------------------------- */
+const AdminSocietyEditorModal: React.FC<{
+  existing: HousingSociety | null;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}> = ({existing, onClose, onSaved}) => {
+  const [name, setName] = useState(existing?.name || '');
+  const [city, setCity] = useState(existing?.city || 'Lahore');
+  const [description, setDescription] = useState(existing?.description || '');
+  const [isComingSoon, setIsComingSoon] = useState(existing?.isComingSoon || false);
+  const [approvalAuthority, setApprovalAuthority] = useState<ApprovalAuthority>(
+    existing?.approvalAuthority || 'LDA Approved'
+  );
+  const [nocNumber, setNocNumber] = useState(existing?.nocNumber || '');
+  const [transferOffice, setTransferOffice] = useState(existing?.transferOffice || '');
+  const [helpline, setHelpline] = useState(existing?.helpline || '');
+  const [devBlocksText, setDevBlocksText] = useState(
+    existing?.developedBlocks.join(', ') || 'Block A, Block B'
+  );
+  const [underDevBlocksText, setUnderDevBlocksText] = useState(
+    existing?.underDevelopedBlocks.join(', ') || 'Extension Block'
+  );
+  const [allowSellFlow, setAllowSellFlow] = useState(existing?.allowSellFlow ?? true);
+  const [allowRentFlow, setAllowRentFlow] = useState(existing?.allowRentFlow ?? true);
+  const [allowUnderDeveloped, setAllowUnderDeveloped] = useState(
+    existing?.allowUnderDeveloped ?? true
+  );
+  const [allowPlotNumber, setAllowPlotNumber] = useState(existing?.allowPlotNumber ?? true);
+  const [agentName, setAgentName] = useState(existing?.agentName || 'Usman Malik');
+  const [agentPhone, setAgentPhone] = useState(existing?.agentPhone || '+92 300 8006322');
+  const [agentDesignation, setAgentDesignation] = useState(
+    existing?.agentDesignation || 'Society Director'
+  );
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setErr('');
+    try {
+      const id = existing?.id || sanitizeId(name);
+      const parseBlocks = (raw: string) =>
+        raw
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 40);
+
+      await adminSaveSociety(
+        {
+          id,
+          name: name.trim(),
+          city: city.trim(),
+          description: description.trim(),
+          isComingSoon,
+          approvalAuthority,
+          nocNumber: nocNumber.trim(),
+          transferOffice: transferOffice.trim(),
+          helpline: helpline.trim(),
+          developedBlocks: parseBlocks(devBlocksText),
+          underDevelopedBlocks: parseBlocks(underDevBlocksText),
+          allowSellFlow,
+          allowRentFlow,
+          allowUnderDeveloped,
+          allowPlotNumber,
+          agentName: agentName.trim(),
+          agentPhone: agentPhone.trim(),
+          agentDesignation: agentDesignation.trim(),
+          liveCount: existing?.liveCount || 0,
+        },
+        !existing
+      );
+      await onSaved();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Failed to save housing society.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-2xl bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden my-auto max-h-[90vh] flex flex-col"
+      >
+        <div className="px-6 py-4 bg-[#1F3B08] text-white flex items-center justify-between">
+          <h3 className="text-base font-bold">
+            {existing ? `Edit Society: ${existing.name}` : 'Add New Housing Society'}
+          </h3>
+          <button type="button" onClick={onClose} className="p-1 text-white/80 hover:text-white">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 overflow-y-auto space-y-4 text-xs">
+          {err && <div className="p-3 rounded-xl bg-red-50 text-red-700">{err}</div>}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Society Name</label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">City</label>
+              <input
+                type="text"
+                required
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Approval Authority</label>
+              <select
+                value={approvalAuthority}
+                onChange={(e) => setApprovalAuthority(e.target.value as ApprovalAuthority)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              >
+                {APPROVAL_AUTHORITIES.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">NOC Reference Number</label>
+              <input
+                type="text"
+                required
+                value={nocNumber}
+                onChange={(e) => setNocNumber(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Registry / Transfer Office Address</label>
+              <input
+                type="text"
+                required
+                value={transferOffice}
+                onChange={(e) => setTransferOffice(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Official Verification Helpline</label>
+              <input
+                type="text"
+                required
+                value={helpline}
+                onChange={(e) => setHelpline(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 font-mono"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold mb-1">Society Description</label>
+            <textarea
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Developed Blocks (comma-separated)</label>
+              <textarea
+                rows={2}
+                value={devBlocksText}
+                onChange={(e) => setDevBlocksText(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Under-Developed Blocks (comma-separated)</label>
+              <textarea
+                rows={2}
+                value={underDevBlocksText}
+                onChange={(e) => setUnderDevBlocksText(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              />
+            </div>
+          </div>
+
+          {/* Assigned Society Agent */}
+          <div className="p-3 rounded-xl bg-[#F5F7F4] grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Assigned Agent Name</label>
+              <input
+                type="text"
+                required
+                value={agentName}
+                onChange={(e) => setAgentName(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded border border-[#1F3B08]/20 bg-white"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Agent Designation</label>
+              <input
+                type="text"
+                required
+                value={agentDesignation}
+                onChange={(e) => setAgentDesignation(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded border border-[#1F3B08]/20 bg-white"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Agent Phone</label>
+              <input
+                type="text"
+                required
+                value={agentPhone}
+                onChange={(e) => setAgentPhone(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded border border-[#1F3B08]/20 bg-white font-mono"
+              />
+            </div>
+          </div>
+
+          {/* SELL Button Flow Toggles & Coming Soon */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+            {[
+              {label: 'Coming Soon (Lock SELL)', val: isComingSoon, set: setIsComingSoon},
+              {label: 'Allow SELL Flow', val: allowSellFlow, set: setAllowSellFlow},
+              {label: 'Allow RENT Flow', val: allowRentFlow, set: setAllowRentFlow},
+              {label: 'Allow Under-Dev', val: allowUnderDeveloped, set: setAllowUnderDeveloped},
+              {label: 'Show Plot/Unit Number', val: allowPlotNumber, set: setAllowPlotNumber},
+            ].map((tog) => (
+              <label
+                key={tog.label}
+                className="flex items-center gap-2 p-2 rounded-lg border border-[#1F3B08]/15 cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={tog.val}
+                  onChange={(e) => tog.set(e.target.checked)}
+                  className="accent-[#1F3B08]"
+                />
+                <span className="font-medium text-[#111111]">{tog.label}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+
+        <div className="px-6 py-4 bg-[#F5F7F4] border-t border-[#1F3B08]/12 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl border text-xs font-semibold">
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-5 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A]"
+          >
+            {saving ? 'Saving...' : 'Save Housing Society'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
