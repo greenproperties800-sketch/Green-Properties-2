@@ -58,7 +58,7 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
               </span>
             </div>
             <p className="text-xs sm:text-sm text-[#5A6558] mt-0.5">
-              Choose an approved housing scheme to inspect official NOC credentials, assigned agency director, and verified inventory.
+              Select housing society to buy or sell your specific real estate.
             </p>
           </div>
 
@@ -183,7 +183,7 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
                         NOC: <span className="text-[#111111]">{soc.nocNumber}</span>
                       </div>
                       <div className="col-span-2 text-[#5A6558] truncate">
-                        Transfer Office: <span className="text-[#111111]">{soc.transferOffice}</span>
+                        Site Office: <span className="text-[#111111]">{soc.transferOffice}</span>
                       </div>
                       <div className="col-span-2 flex items-center justify-between text-[#5A6558]">
                         <span>
@@ -244,7 +244,7 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
               <div className="flex items-start gap-2">
                 <Building2 className="w-4 h-4 text-[#1F3B08] shrink-0 mt-0.5" />
                 <div>
-                  <div className="font-semibold text-[#111111]">Registry / Transfer Office</div>
+                  <div className="font-semibold text-[#111111]">Site Office</div>
                   <div className="text-[#5A6558]">{selectedSociety.transferOffice}</div>
                 </div>
               </div>

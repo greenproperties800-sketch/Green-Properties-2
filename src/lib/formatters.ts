@@ -59,6 +59,49 @@ export function parseCoordsFromMapsUrl(url: string): {lat: number; lng: number} 
   return {lat, lng};
 }
 
+const YOUTUBE_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
+const ALLOWED_YT_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+  'www.youtu.be',
+  'youtube-nocookie.com',
+  'www.youtube-nocookie.com',
+]);
+
+export function extractYouTubeVideoId(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withProtocol);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!ALLOWED_YT_HOSTS.has(host)) return null;
+
+    let candidate = '';
+    if (host.includes('youtu.be')) {
+      candidate = parsed.pathname.split('/').filter(Boolean)[0] || '';
+    } else if (parsed.pathname === '/watch') {
+      candidate = parsed.searchParams.get('v') || '';
+    } else {
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && ['shorts', 'embed', 'live'].includes(parts[0])) {
+        candidate = parts[1];
+      }
+    }
+    return YOUTUBE_ID_REGEX.test(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeYouTubeUrl(rawUrl: string): string | null {
+  const id = extractYouTubeVideoId(rawUrl);
+  return id ? `https://www.youtube.com/watch?v=${id}` : null;
+}
+
 export function sanitizeId(raw: string): string {
   const cleaned = raw
     .toLowerCase()
@@ -158,4 +201,20 @@ export async function uploadWalkthroughVideo(
 
 export function validateListingId(id: string): boolean {
   return id.length >= 1 && id.length <= VALIDATION_LIMITS.idMaxLength && VALIDATION_LIMITS.idPattern.test(id);
+}
+
+export function formatAppError(err: unknown, fallback = 'Operation failed.'): string {
+  if (!(err instanceof Error)) return fallback;
+  try {
+    const parsed = JSON.parse(err.message) as {error?: string; path?: string};
+    if (parsed && typeof parsed.error === 'string') {
+      if (parsed.error.toLowerCase().includes('permission')) {
+        return `Firestore permission denied (${parsed.path || 'database'}). Ensure you are signed in with Google as greenproperties800@gmail.com.`;
+      }
+      return parsed.error;
+    }
+  } catch {
+    // non-JSON message
+  }
+  return err.message || fallback;
 }

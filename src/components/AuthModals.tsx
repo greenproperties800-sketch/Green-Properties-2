@@ -14,7 +14,17 @@ import {OFFICIAL_ADMIN_EMAIL, OFFICIAL_ADMIN_RESET_PHONE} from '../lib/firebase'
 import {isValidPkPhone, normalizePkPhone} from '../lib/formatters';
 import {UserRole} from '../types/realestate';
 
-const EMBLEM_SRC = '/src/assets/images/green_properties_emblem_1797088604795.jpg';
+const EMBLEM_SRC = '/assets/aistudio/logo_be58a49a.jpg';
+
+async function parseApiJson(res: Response): Promise<Record<string, unknown>> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'OTP server endpoint is unavailable in static-only hosting. Please sign in with Google or connect the backend server.'
+    );
+  }
+  return (await res.json()) as Record<string, unknown>;
+}
 
 /* -------------------------------------------------------------------------- */
 /* 1. User Sign-In Modal (+92 SMS OTP, Google Sign-In, Facebook Sign-In)      */
@@ -59,10 +69,10 @@ export const UserAuthModal: React.FC<{
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({phoneNumber: normalized}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not send verification code.');
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Could not send verification code.'));
       setOtpSent(true);
-      setPreviewOtp(data.previewCode || null);
+      setPreviewOtp(typeof data.previewCode === 'string' ? data.previewCode : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send SMS OTP.');
     } finally {
@@ -85,8 +95,8 @@ export const UserAuthModal: React.FC<{
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({phoneNumber: normalized, code: otpCode}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Verification failed.');
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Verification failed.'));
       completePhoneSignIn(normalized, fullName.trim() || 'Verified Member', role);
       onClose();
     } catch (err) {
@@ -134,8 +144,8 @@ export const UserAuthModal: React.FC<{
       <div className="w-full max-w-md bg-white rounded-2xl border border-[#1F3B08]/15 shadow-xl overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 bg-[#1F3B08] text-white">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-white p-1 flex items-center justify-center shrink-0">
-              <img src={EMBLEM_SRC} alt="Green Properties" className="w-full h-full object-contain" />
+            <div className="w-10 h-10 rounded-lg bg-white p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
+              <img src={EMBLEM_SRC} alt="GREEN PROPERTIES" className="w-full h-full object-contain" />
             </div>
             <div>
               <h2 className="text-base font-bold leading-tight">Sign In to GREEN Properties</h2>
@@ -366,10 +376,10 @@ export const MandatoryPhoneModal: React.FC = () => {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({phoneNumber: normalized}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not send OTP.');
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Could not send OTP.'));
       setOtpSent(true);
-      setPreviewOtp(data.previewCode || null);
+      setPreviewOtp(typeof data.previewCode === 'string' ? data.previewCode : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send SMS OTP.');
     } finally {
@@ -392,8 +402,8 @@ export const MandatoryPhoneModal: React.FC = () => {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({phoneNumber: normalized, code: otpCode}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Invalid OTP.');
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Invalid OTP.'));
       await completeMandatoryPhoneVerification(normalized);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not verify mobile number.');
@@ -539,7 +549,7 @@ export const AdminGateModal: React.FC<{
     setError('');
     setNotice('');
     fetch('/api/admin/status')
-      .then((r) => r.json())
+      .then(parseApiJson)
       .then((d) => {
         setNeedsBootstrap(Boolean(d.needsBootstrap));
       })
@@ -587,8 +597,8 @@ export const AdminGateModal: React.FC<{
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({email, password}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not configure password.');
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Could not configure password.'));
       setNeedsBootstrap(false);
       setNotice('Initial Admin password configured. Request a 6-digit Email OTP below to sign in.');
     } catch (err) {
@@ -612,10 +622,10 @@ export const AdminGateModal: React.FC<{
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({email}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to send Email OTP.');
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Failed to send Email OTP.'));
       setEmailOtpSent(true);
-      setPreviewEmailOtp(data.previewCode || null);
+      setPreviewEmailOtp(typeof data.previewCode === 'string' ? data.previewCode : null);
       setNotice(`6-digit OTP issued for ${OFFICIAL_ADMIN_EMAIL}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send Email OTP.');
@@ -634,9 +644,9 @@ export const AdminGateModal: React.FC<{
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({email, password, otp: emailOtp}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Admin login failed.');
-      setAdminBearerToken(data.adminToken);
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Admin login failed.'));
+      setAdminBearerToken(typeof data.adminToken === 'string' ? data.adminToken : null);
       onSuccess();
       onClose();
     } catch (err) {
@@ -657,10 +667,10 @@ export const AdminGateModal: React.FC<{
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({phoneNumber: resetPhone}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Reset verification rejected.');
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Reset verification rejected.'));
       setResetOtpSent(true);
-      setPreviewResetOtp(data.previewCode || null);
+      setPreviewResetOtp(typeof data.previewCode === 'string' ? data.previewCode : null);
       setNotice(`SMS/WhatsApp verification OTP sent to ${OFFICIAL_ADMIN_RESET_PHONE}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Phone number rejected.');
@@ -683,8 +693,8 @@ export const AdminGateModal: React.FC<{
           newPassword,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Password reset failed.');
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Password reset failed.'));
       setNotice('Admin password updated successfully. You may now sign in.');
       setMode('otp');
       setResetOtpSent(false);
@@ -702,7 +712,9 @@ export const AdminGateModal: React.FC<{
       <div className="w-full max-w-lg bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden">
         <div className="px-6 py-4 bg-[#0F3A1A] text-white flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <Lock className="w-5 h-5 text-[#6BB11E]" />
+            <div className="w-10 h-10 rounded-lg bg-white p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
+              <img src={EMBLEM_SRC} alt="GREEN PROPERTIES" className="w-full h-full object-contain" />
+            </div>
             <div>
               <h2 className="text-base font-bold">GREEN Properties Admin Gate</h2>
               <p className="text-xs text-white/80">

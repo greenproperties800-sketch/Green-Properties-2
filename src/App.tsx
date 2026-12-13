@@ -32,7 +32,7 @@ import {
 } from './services/marketplaceService';
 import {BuyerLead, HousingSociety, PropertyListing} from './types/realestate';
 
-const EMBLEM_SRC = '/src/assets/images/green_properties_emblem_1797088604795.jpg';
+const EMBLEM_SRC = '/assets/aistudio/logo_be58a49a.jpg';
 
 type MainView = 'marketplace' | 'help' | 'admin';
 
@@ -49,6 +49,7 @@ const MainShell: React.FC = () => {
   const [view, setView] = useState<MainView>('marketplace');
   const [societies, setSocieties] = useState<HousingSociety[]>([]);
   const [listings, setListings] = useState<PropertyListing[]>([]);
+  const [usingSeedFallback, setUsingSeedFallback] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
 
   const [societySearch, setSocietySearch] = useState('');
@@ -74,14 +75,28 @@ const MainShell: React.FC = () => {
         fetchApprovedListings(),
       ]);
 
+      const alreadyInitialized =
+        typeof window !== 'undefined' &&
+        window.localStorage.getItem('gp_db_initialized') === '1';
+
       if (dbSocieties.length > 0) {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem('gp_db_initialized', '1');
+        }
+        setUsingSeedFallback(false);
         setSocieties(dbSocieties);
         setListings(dbListings);
+      } else if (alreadyInitialized) {
+        setUsingSeedFallback(false);
+        setSocieties([]);
+        setListings(dbListings);
       } else {
+        setUsingSeedFallback(true);
         setSocieties(SEED_SOCIETIES);
         setListings(SEED_LISTINGS);
       }
     } catch {
+      setUsingSeedFallback(true);
       setSocieties(SEED_SOCIETIES);
       setListings(SEED_LISTINGS);
     } finally {
@@ -96,11 +111,18 @@ const MainShell: React.FC = () => {
   // One-time guarded seed when verified Admin first connects to an empty Firestore database
   useEffect(() => {
     if (!authReady || !isAdminFirebase || !firebaseUser || autoSeededRef.current) return;
+    const alreadyInitialized =
+      typeof window !== 'undefined' &&
+      window.localStorage.getItem('gp_db_initialized') === '1';
+    if (alreadyInitialized) return;
     autoSeededRef.current = true;
     fetchPublicSocieties()
       .then(async (existing) => {
         if (existing.length === 0) {
           await seedInitialMarketplaceData(firebaseUser.uid);
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem('gp_db_initialized', '1');
+          }
           await loadPublicData();
         }
       })
@@ -159,7 +181,8 @@ const MainShell: React.FC = () => {
       <>
         <OfflineBanner />
         <AdminDashboard
-          societies={societies}
+          societies={usingSeedFallback ? [] : societies}
+          usingSeedFallback={usingSeedFallback}
           onCloseAdmin={() => setView('marketplace')}
           onRefreshPublic={loadPublicData}
         />
@@ -180,10 +203,10 @@ const MainShell: React.FC = () => {
             onClick={() => setView('marketplace')}
             className="flex items-center gap-2.5 text-left shrink-0 cursor-pointer"
           >
-            <div className="w-10 h-10 rounded-xl bg-white p-1 flex items-center justify-center shadow-xs shrink-0">
+            <div className="w-11 h-11 rounded-xl bg-white p-0.5 flex items-center justify-center shadow-xs shrink-0 overflow-hidden">
               <img
                 src={EMBLEM_SRC}
-                alt="GREEN PROPERTIES Emblem"
+                alt="GREEN PROPERTIES — Real Estate Company"
                 className="w-full h-full object-contain"
               />
             </div>

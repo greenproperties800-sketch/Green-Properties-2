@@ -2,10 +2,10 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {
   AlertCircle,
   CheckCircle2,
-  Film,
   ImagePlus,
   Lock,
   MapPin,
+  Play,
   Trash2,
   X,
 } from 'lucide-react';
@@ -13,9 +13,9 @@ import {useAuth} from '../contexts/AuthContext';
 import {
   buildGoogleMapsUrl,
   formatCompactPkr,
+  normalizeYouTubeUrl,
   parseCoordsFromMapsUrl,
   uploadCompressedPhoto,
-  uploadWalkthroughVideo,
 } from '../lib/formatters';
 import {createPropertySubmission} from '../services/marketplaceService';
 import {
@@ -80,7 +80,7 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
   // Media & Location
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
   const [photoPreviews, setPhotoPreviews] = useState<string[]>([]);
-  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [youtubeLink, setYoutubeLink] = useState('');
   const [mapsInput, setMapsInput] = useState('https://maps.google.com/?q=31.469700,74.409400');
   const [mapLat, setMapLat] = useState(31.4697);
   const [mapLng, setMapLng] = useState(74.4094);
@@ -241,6 +241,16 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
     const devCharges = isUnderDevSell ? Number(devChargesPkr) || 0 : 0;
     const paidAmount = isUnderDevSell ? Number(paidAmountPkr) || 0 : 0;
 
+    let normalizedYtUrl = '';
+    if (youtubeLink.trim()) {
+      const parsedYt = normalizeYouTubeUrl(youtubeLink);
+      if (!parsedYt) {
+        setError('Please enter a valid YouTube video link (e.g. https://www.youtube.com/watch?v=... or https://youtu.be/...).');
+        return;
+      }
+      normalizedYtUrl = parsedYt;
+    }
+
     setSubmitting(true);
     try {
       const listingId = `prop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -251,11 +261,7 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
         uploadedPhotos.push(url);
       }
 
-      let uploadedVideoUrl = '';
-      if (videoFile) {
-        const res = await uploadWalkthroughVideo(videoFile, listingId);
-        uploadedVideoUrl = res.url;
-      }
+      const uploadedVideoUrl = normalizedYtUrl;
 
       const finalMapsUrl = mapsInput.trim() || buildGoogleMapsUrl(mapLat, mapLng);
 
@@ -681,7 +687,7 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
               <div className="space-y-3 p-4 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-[#111111]">
-                    8. Photos (up to 5, auto-compressed) & Walkthrough Video (1 max)
+                    8. Photos (up to 5, auto-compressed) & YouTube Video Link
                   </span>
                   <span className="text-[11px] text-[#5A6558] tabular-nums">
                     {photoFiles.length}/5 Photos
@@ -720,32 +726,27 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white text-xs font-semibold text-[#1F3B08] cursor-pointer hover:bg-[#1F3B08]/5">
-                    <Film className="w-3.5 h-3.5" />
-                    {videoFile ? `Video: ${videoFile.name.slice(0, 22)}` : 'Upload Walkthrough Video'}
-                    <input
-                      type="file"
-                      accept="video/*"
-                      onChange={(e) => setVideoFile(e.target.files?.[0] || null)}
-                      className="hidden"
-                    />
+                <div className="pt-1">
+                  <label className="block text-xs font-semibold text-[#111111] mb-1">
+                    YouTube Video Link (Optional)
                   </label>
-                  {videoFile && (
-                    <button
-                      type="button"
-                      onClick={() => setVideoFile(null)}
-                      className="text-xs text-red-600 hover:underline"
-                    >
-                      Remove Video
-                    </button>
-                  )}
+                  <div className="relative">
+                    <Play className="w-3.5 h-3.5 text-red-600 absolute left-3 top-2.5" />
+                    <input
+                      type="url"
+                      maxLength={VALIDATION_LIMITS.videoUrlMaxLength}
+                      value={youtubeLink}
+                      onChange={(e) => setYoutubeLink(e.target.value)}
+                      placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
+                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#6BB11E]"
+                    />
+                  </div>
                 </div>
 
                 <div className="pt-2 border-t border-[#1F3B08]/10">
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-xs font-semibold text-[#111111]">
-                      Google Maps Pin / Coordinates
+                      Google Maps Pin
                     </label>
                     <button
                       type="button"

@@ -7,11 +7,11 @@ import {
   Database,
   Edit3,
   Eye,
-  Film,
   ImagePlus,
   LayoutDashboard,
   MapPin,
   Phone,
+  Play,
   Plus,
   Search,
   ShieldAlert,
@@ -25,12 +25,15 @@ import {useAuth} from '../contexts/AuthContext';
 import {OFFICIAL_ADMIN_EMAIL} from '../lib/firebase';
 import {
   buildGoogleMapsUrl,
+  extractYouTubeVideoId,
+  formatAppError,
   formatCompactPkr,
   formatPkrPrice,
+  normalizePkPhone,
+  normalizeYouTubeUrl,
   parseCoordsFromMapsUrl,
   sanitizeId,
   uploadCompressedPhoto,
-  uploadWalkthroughVideo,
 } from '../lib/formatters';
 import {
   adminDeleteListing,
@@ -90,12 +93,14 @@ const LEAD_STAGES: LeadStatus[] = [
 
 interface AdminDashboardProps {
   societies: HousingSociety[];
+  usingSeedFallback?: boolean;
   onCloseAdmin: () => void;
   onRefreshPublic: () => Promise<void>;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   societies,
+  usingSeedFallback = false,
   onCloseAdmin,
   onRefreshPublic,
 }) => {
@@ -123,10 +128,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [invCategory, setInvCategory] = useState<'ALL' | PropertyCategory>('ALL');
   const [editingListing, setEditingListing] = useState<PropertyListing | null>(null);
   const [creatingListing, setCreatingListing] = useState(false);
+  const [preselectedSocietyId, setPreselectedSocietyId] = useState<string>('');
 
-  // Society Editor state
+  // Society Editor & Removal state
   const [editingSociety, setEditingSociety] = useState<HousingSociety | null>(null);
   const [creatingSociety, setCreatingSociety] = useState(false);
+  const [deleteSocietyTarget, setDeleteSocietyTarget] = useState<HousingSociety | null>(null);
+  const [deletingSociety, setDeletingSociety] = useState(false);
 
   // Leads CRM state
   const [leadStageFilter, setLeadStageFilter] = useState<'ALL' | LeadStatus>('ALL');
@@ -169,17 +177,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     };
   }, [listings, leads, societies]);
 
+  const handleLinkGoogleAdmin = async () => {
+    setErrorMsg('');
+    try {
+      await signInWithGoogle('BUYER');
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(formatAppError(err, 'Google Admin verification failed.'));
+    }
+  };
+
   const handleSeedDatabase = async () => {
     if (!firebaseUser) return;
     setLoading(true);
     setErrorMsg('');
     try {
       await seedInitialMarketplaceData(firebaseUser.uid);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('gp_db_initialized', '1');
+      }
       await onRefreshPublic();
       await loadAdminData();
       setBannerMsg('Official Pakistani Housing Societies and sample verified listings seeded into Cloud Firestore.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Seeding failed.');
+      setErrorMsg(formatAppError(err, 'Seeding failed.'));
     } finally {
       setLoading(false);
     }
@@ -193,7 +214,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setInspectListing(null);
       await Promise.all([loadAdminData(), onRefreshPublic()]);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Approval failed.');
+      setErrorMsg(formatAppError(err, 'Approval failed.'));
     }
   };
 
@@ -204,7 +225,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setBannerMsg(`Delisted from live feed back to Pending Review.`);
       await Promise.all([loadAdminData(), onRefreshPublic()]);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Delist failed.');
+      setErrorMsg(formatAppError(err, 'Delist failed.'));
     }
   };
 
@@ -225,7 +246,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setBannerMsg('Submission marked DISAPPROVED with audit notes.');
       await Promise.all([loadAdminData(), onRefreshPublic()]);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Disapproval failed.');
+      setErrorMsg(formatAppError(err, 'Disapproval failed.'));
     }
   };
 
@@ -235,17 +256,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setBannerMsg(`Deleted listing ${listing.id}.`);
       await Promise.all([loadAdminData(), onRefreshPublic()]);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Delete failed.');
+      setErrorMsg(formatAppError(err, 'Delete failed.'));
     }
   };
 
-  const handleDeleteSociety = async (society: HousingSociety) => {
+  const handleConfirmDeleteSociety = async () => {
+    if (!deleteSocietyTarget) return;
+    setDeletingSociety(true);
+    setErrorMsg('');
     try {
-      await adminDeleteSociety(society.id);
-      setBannerMsg(`Removed housing society: ${society.name}.`);
+      await adminDeleteSociety(deleteSocietyTarget.id);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('gp_db_initialized', '1');
+      }
+      setBannerMsg(`Removed housing society: ${deleteSocietyTarget.name}.`);
+      setDeleteSocietyTarget(null);
       await onRefreshPublic();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete society.');
+      setErrorMsg(formatAppError(err, 'Failed to delete society.'));
+    } finally {
+      setDeletingSociety(false);
     }
   };
 
@@ -256,7 +286,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setBannerMsg(`Lead ${lead.id} updated to ${nextStatus}.`);
       await loadAdminData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update lead.');
+      setErrorMsg(formatAppError(err, 'Failed to update lead.'));
     }
   };
 
@@ -303,7 +333,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <div className="bg-[#0F3A1A] text-white border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <ShieldCheck className="w-6 h-6 text-[#6BB11E]" />
+            <div className="w-10 h-10 rounded-xl bg-white p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
+              <img
+                src="/assets/aistudio/logo_be58a49a.jpg"
+                alt="GREEN PROPERTIES"
+                className="w-full h-full object-contain"
+              />
+            </div>
             <div>
               <h1 className="text-base sm:text-lg font-extrabold tracking-tight">
                 GREEN PROPERTIES — Admin Control Hub
@@ -448,12 +484,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    setPreselectedSocietyId(societies[0]?.id || '');
                     setActiveTab('inventory');
                     setCreatingListing(true);
                   }}
-                  className="px-4 py-2 rounded-xl border border-[#1F3B08] text-[#1F3B08] text-xs font-semibold hover:bg-[#F5F7F4]"
+                  className="px-4 py-2 rounded-xl border border-[#1F3B08] text-[#1F3B08] text-xs font-semibold hover:bg-[#F5F7F4] cursor-pointer"
                 >
-                  + Add Property
+                  + Add Client Property
                 </button>
                 <button
                   type="button"
@@ -461,15 +498,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     setActiveTab('societies');
                     setCreatingSociety(true);
                   }}
-                  className="px-4 py-2 rounded-xl border border-[#1F3B08] text-[#1F3B08] text-xs font-semibold hover:bg-[#F5F7F4]"
+                  className="px-4 py-2 rounded-xl border border-[#1F3B08] text-[#1F3B08] text-xs font-semibold hover:bg-[#F5F7F4] cursor-pointer"
                 >
                   + Add Housing Society
                 </button>
-                {isAdminFirebase && (
+                {isAdminFirebase && (usingSeedFallback || societies.length === 0) && (
                   <button
                     type="button"
                     onClick={() => void handleSeedDatabase()}
-                    className="px-4 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-[#111111] text-xs font-semibold hover:bg-[#E7EFE2]"
+                    className="px-4 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-[#111111] text-xs font-semibold hover:bg-[#E7EFE2] cursor-pointer"
                   >
                     Sync Default Societies & Listings
                   </button>
@@ -674,11 +711,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
-                onClick={() => setCreatingListing(true)}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A] whitespace-nowrap"
+                onClick={() => {
+                  setPreselectedSocietyId(societies[0]?.id || '');
+                  setCreatingListing(true);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A] whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                Add New Property
+                Add Client Property
               </button>
             </div>
 
@@ -688,70 +728,82 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <tr className="border-b border-[#1F3B08]/12 text-[#5A6558]">
                     <th className="py-2.5 pr-3 font-semibold">Property</th>
                     <th className="py-2.5 pr-3 font-semibold">Society & Block</th>
+                    <th className="py-2.5 pr-3 font-semibold">Client (Escrow Private)</th>
                     <th className="py-2.5 pr-3 font-semibold">Status</th>
                     <th className="py-2.5 pr-3 font-semibold text-right">PKR Price</th>
                     <th className="py-2.5 pl-3 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1F3B08]/8">
-                  {filteredInventory.map((item) => (
-                    <tr key={item.id} className="hover:bg-[#F5F7F4]/70">
-                      <td className="py-3 pr-3 font-semibold text-[#111111]">
-                        {item.sizeLabel} {item.propertyType}
-                        <span className="block text-[11px] font-normal text-[#5A6558]">
-                          {item.purpose} · {item.areaStatus} · {item.category}
-                        </span>
-                      </td>
-                      <td className="py-3 pr-3">
-                        <div className="font-medium text-[#111111]">{item.societyName}</div>
-                        <div className="text-[11px] text-[#5A6558]">
-                          {item.blockName}
-                          {item.plotNumber ? ` (${item.plotNumber})` : ''}
-                        </div>
-                      </td>
-                      <td className="py-3 pr-3">
-                        <span
-                          className={`px-2 py-0.5 rounded font-bold ${
-                            item.isApproved
-                              ? 'bg-[#6BB11E]/15 text-[#1F3B08]'
-                              : item.status === 'DISAPPROVED'
-                              ? 'bg-red-100 text-red-800'
-                              : 'bg-amber-100 text-amber-900'
-                          }`}
-                        >
-                          {item.status}
-                        </span>
-                      </td>
-                      <td className="py-3 pr-3 text-right font-mono font-bold text-[#1F3B08] tabular-nums">
-                        {formatPkrPrice(item.pricePkr, item.purpose)}
-                      </td>
-                      <td className="py-3 pl-3 text-right whitespace-nowrap space-x-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            item.isApproved ? void handleDelist(item) : void handleApprove(item)
-                          }
-                          className="px-2.5 py-1 rounded border border-[#1F3B08]/20 text-[11px] font-semibold text-[#1F3B08] hover:bg-white"
-                        >
-                          {item.isApproved ? 'Delist' : 'Approve'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingListing(item)}
-                          className="px-2.5 py-1 rounded border border-[#1F3B08]/20 text-[11px] font-semibold text-[#111111] hover:bg-white"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteListing(item)}
-                          className="px-2.5 py-1 rounded border border-red-200 text-[11px] font-semibold text-red-700 hover:bg-red-50"
-                        >
-                          Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredInventory.map((item) => {
+                    const client = sellerContacts[item.id];
+                    return (
+                      <tr key={item.id} className="hover:bg-[#F5F7F4]/70">
+                        <td className="py-3 pr-3 font-semibold text-[#111111]">
+                          {item.sizeLabel} {item.propertyType}
+                          <span className="block text-[11px] font-normal text-[#5A6558]">
+                            {item.purpose} · {item.areaStatus} · {item.category}
+                          </span>
+                        </td>
+                        <td className="py-3 pr-3">
+                          <div className="font-medium text-[#111111]">{item.societyName}</div>
+                          <div className="text-[11px] text-[#5A6558]">
+                            {item.blockName}
+                            {item.plotNumber ? ` (${item.plotNumber})` : ''}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3">
+                          <div className="font-medium text-[#111111]">
+                            {client?.sellerName || 'Agency Desk'}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#5A6558]">
+                            {client?.sellerPhone || '+923008006322'}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3">
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold ${
+                              item.isApproved
+                                ? 'bg-[#6BB11E]/15 text-[#1F3B08]'
+                                : item.status === 'DISAPPROVED'
+                                ? 'bg-red-100 text-red-800'
+                                : 'bg-amber-100 text-amber-900'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </td>
+                        <td className="py-3 pr-3 text-right font-mono font-bold text-[#1F3B08] tabular-nums">
+                          {formatPkrPrice(item.pricePkr, item.purpose)}
+                        </td>
+                        <td className="py-3 pl-3 text-right whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              item.isApproved ? void handleDelist(item) : void handleApprove(item)
+                            }
+                            className="px-2.5 py-1 rounded border border-[#1F3B08]/20 text-[11px] font-semibold text-[#1F3B08] hover:bg-white cursor-pointer"
+                          >
+                            {item.isApproved ? 'Delist' : 'Approve'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingListing(item)}
+                            className="px-2.5 py-1 rounded border border-[#1F3B08]/20 text-[11px] font-semibold text-[#111111] hover:bg-white cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteListing(item)}
+                            className="px-2.5 py-1 rounded border border-red-200 text-[11px] font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -761,81 +813,118 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* 4. HOUSING SOCIETIES & CREDENTIALS MANAGER */}
         {activeTab === 'societies' && (
           <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-[#111111]">
                   Housing Societies & Credentials Registry
                 </h2>
                 <p className="text-xs text-[#5A6558]">
-                  Configure NOC numbers, transfer offices, blocks, SELL flow toggles, and assigned society agents.
+                  Add or remove housing societies, configure site offices, blocks, and add client properties directly inside any society.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setCreatingSociety(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A]"
-              >
-                <Plus className="w-4 h-4" />
-                Add Housing Society
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {societies.map((soc) => (
-                <div
-                  key={soc.id}
-                  className="p-4 rounded-xl border border-[#1F3B08]/15 bg-[#F5F7F4]/50 flex flex-col justify-between gap-3"
+              <div className="flex items-center gap-2">
+                {isAdminFirebase && (usingSeedFallback || societies.length === 0) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSeedDatabase()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#1F3B08]/25 bg-[#F5F7F4] text-[#111111] text-xs font-bold hover:bg-[#E7EFE2] cursor-pointer"
+                  >
+                    <Database className="w-3.5 h-3.5 text-[#1F3B08]" />
+                    Load Default Societies
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCreatingSociety(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A] cursor-pointer"
                 >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold text-[#111111]">
-                        {soc.name} ({soc.city})
-                      </h3>
-                      <span className="text-[11px] font-semibold text-[#1F3B08]">
-                        {soc.approvalAuthority}
-                      </span>
-                    </div>
-                    <div className="text-xs text-[#5A6558] font-mono">
-                      NOC: {soc.nocNumber} · Helpline: {soc.helpline}
-                    </div>
-                    <div className="text-xs text-[#111111]">
-                      Agent: <strong>{soc.agentName}</strong> ({soc.agentDesignation}) ·{' '}
-                      <span className="font-mono">{soc.agentPhone}</span>
-                    </div>
-                    <div className="text-[11px] text-[#5A6558]">
-                      Dev Blocks ({soc.developedBlocks.length}): {soc.developedBlocks.join(', ') || 'None'}
-                    </div>
-                    <div className="text-[11px] text-[#5A6558]">
-                      Under-Dev ({soc.underDevelopedBlocks.length}):{' '}
-                      {soc.underDevelopedBlocks.join(', ') || 'None'}
-                    </div>
-                    <div className="text-[11px] text-[#1F3B08] font-medium">
-                      Flows: {soc.allowSellFlow ? 'SELL ' : ''}
-                      {soc.allowRentFlow ? 'RENT ' : ''}
-                      {soc.allowUnderDeveloped ? 'UNDER-DEV ' : ''}
-                      {soc.isComingSoon ? '· COMING SOON' : ''}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#1F3B08]/10">
-                    <button
-                      type="button"
-                      onClick={() => setEditingSociety(soc)}
-                      className="px-3 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white text-xs font-semibold text-[#1F3B08]"
-                    >
-                      Edit Credentials & Blocks
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteSociety(soc)}
-                      className="px-3 py-1.5 rounded-lg border border-red-200 bg-white text-xs font-semibold text-red-700"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                </div>
-              ))}
+                  <Plus className="w-4 h-4" />
+                  Add Housing Society
+                </button>
+              </div>
             </div>
+
+            {societies.length === 0 ? (
+              <div className="py-12 px-4 rounded-xl border border-dashed border-[#1F3B08]/25 bg-[#F5F7F4]/60 text-center space-y-3">
+                <p className="text-sm font-semibold text-[#111111]">
+                  No housing societies currently in Firestore.
+                </p>
+                <p className="text-xs text-[#5A6558]">
+                  Click <strong>+ Add Housing Society</strong> to add your own housing society, or load the default Pakistani societies.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {societies.map((soc) => {
+                  const socListingCount = listings.filter((l) => l.societyId === soc.id).length;
+                  return (
+                    <div
+                      key={soc.id}
+                      className="p-4 rounded-xl border border-[#1F3B08]/15 bg-[#F5F7F4]/50 flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-[#111111]">
+                            {soc.name} ({soc.city})
+                          </h3>
+                          <span className="text-[11px] font-semibold text-[#1F3B08]">
+                            {soc.approvalAuthority}
+                          </span>
+                        </div>
+                        <div className="text-xs text-[#5A6558] font-mono">
+                          NOC: {soc.nocNumber || 'Pending'} · Helpline: {soc.helpline || 'Agency Desk'}
+                        </div>
+                        <div className="text-xs text-[#111111]">
+                          Agent: <strong>{soc.agentName}</strong> ({soc.agentDesignation}) ·{' '}
+                          <span className="font-mono">{soc.agentPhone}</span>
+                        </div>
+                        <div className="text-[11px] text-[#5A6558]">
+                          Dev Blocks ({soc.developedBlocks.length}): {soc.developedBlocks.join(', ') || 'None'}
+                        </div>
+                        <div className="text-[11px] text-[#5A6558]">
+                          Under-Dev ({soc.underDevelopedBlocks.length}):{' '}
+                          {soc.underDevelopedBlocks.join(', ') || 'None'}
+                        </div>
+                        <div className="text-[11px] text-[#1F3B08] font-medium">
+                          Listings: {socListingCount} · Flows: {soc.allowSellFlow ? 'SELL ' : ''}
+                          {soc.allowRentFlow ? 'RENT ' : ''}
+                          {soc.allowUnderDeveloped ? 'UNDER-DEV ' : ''}
+                          {soc.isComingSoon ? '· COMING SOON' : ''}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#1F3B08]/10">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPreselectedSocietyId(soc.id);
+                            setCreatingListing(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1F3B08] text-white text-xs font-semibold hover:bg-[#0F3A1A] cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Add Client Property
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingSociety(soc)}
+                          className="px-3 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white text-xs font-semibold text-[#1F3B08] hover:bg-[#F5F7F4] cursor-pointer"
+                        >
+                          Edit Credentials
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteSocietyTarget(soc)}
+                          className="px-3 py-1.5 rounded-lg border border-red-200 bg-white text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -1028,13 +1117,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 ))}
               </div>
 
-              {inspectListing.videoUrl && (
-                <video
-                  src={inspectListing.videoUrl}
-                  controls
-                  className="w-full max-h-64 rounded-xl bg-black"
-                />
-              )}
+              {inspectListing.videoUrl && (() => {
+                const ytId = extractYouTubeVideoId(inspectListing.videoUrl);
+                return ytId ? (
+                  <div className="space-y-2">
+                    <iframe
+                      src={`https://www.youtube-nocookie.com/embed/${ytId}?rel=0`}
+                      title="Submission YouTube Walkthrough"
+                      allowFullScreen
+                      className="w-full h-64 rounded-xl border-0 bg-black"
+                    />
+                    <a
+                      href={inspectListing.videoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1F3B08] hover:underline"
+                    >
+                      <Play className="w-3.5 h-3.5 text-red-600" />
+                      Open on YouTube ({inspectListing.videoUrl})
+                    </a>
+                  </div>
+                ) : (
+                  <video
+                    src={inspectListing.videoUrl}
+                    controls
+                    className="w-full max-h-64 rounded-xl bg-black"
+                  />
+                );
+              })()}
             </div>
 
             <div className="px-6 py-4 bg-[#F5F7F4] border-t border-[#1F3B08]/12 flex flex-wrap justify-end gap-2">
@@ -1142,20 +1252,87 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
+      {/* Confirm Remove Housing Society Modal */}
+      {deleteSocietyTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 bg-red-700 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <Trash2 className="w-4 h-4" />
+                Remove Housing Society
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteSocietyTarget(null)}
+                className="p-1 text-white/80 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs text-[#111111]">
+              {!isAdminFirebase && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
+                  <div>
+                    Sign in with Google ({OFFICIAL_ADMIN_EMAIL}) to authorize removing societies from Cloud Firestore.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleLinkGoogleAdmin()}
+                    className="px-3 py-1.5 rounded-lg bg-[#1F3B08] text-white font-bold"
+                  >
+                    Link Google ({OFFICIAL_ADMIN_EMAIL})
+                  </button>
+                </div>
+              )}
+              <p className="leading-relaxed text-[#5A6558]">
+                Are you sure you want to remove{' '}
+                <strong className="text-[#111111]">
+                  {deleteSocietyTarget.name} ({deleteSocietyTarget.city})
+                </strong>{' '}
+                from the Housing Societies registry?
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteSocietyTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-[#1F3B08]/20 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingSociety || !isAdminFirebase}
+                  onClick={() => void handleConfirmDeleteSociety()}
+                  className="px-4 py-2 rounded-xl bg-red-700 text-white text-xs font-bold hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {deletingSociety ? 'Removing...' : 'Confirm Remove'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Admin Listing Create/Edit Modal */}
       {(creatingListing || editingListing) && (
         <AdminListingEditorModal
           societies={societies}
           existing={editingListing}
+          existingContact={editingListing ? sellerContacts[editingListing.id] : undefined}
+          initialSocietyId={preselectedSocietyId}
           adminUid={firebaseUser?.uid || 'admin'}
+          isAdminFirebase={isAdminFirebase}
+          onLinkGoogle={handleLinkGoogleAdmin}
           onClose={() => {
             setCreatingListing(false);
             setEditingListing(null);
+            setPreselectedSocietyId('');
           }}
           onSaved={async () => {
             setCreatingListing(false);
             setEditingListing(null);
-            setBannerMsg('Inventory item saved successfully.');
+            setPreselectedSocietyId('');
+            setBannerMsg('Client property saved to inventory successfully.');
             await Promise.all([loadAdminData(), onRefreshPublic()]);
           }}
         />
@@ -1165,6 +1342,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {(creatingSociety || editingSociety) && (
         <AdminSocietyEditorModal
           existing={editingSociety}
+          existingIds={societies.map((s) => s.id)}
+          isAdminFirebase={isAdminFirebase}
+          onLinkGoogle={handleLinkGoogleAdmin}
           onClose={() => {
             setCreatingSociety(false);
             setEditingSociety(null);
@@ -1172,6 +1352,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onSaved={async () => {
             setCreatingSociety(false);
             setEditingSociety(null);
+            if (typeof window !== 'undefined') {
+              window.localStorage.setItem('gp_db_initialized', '1');
+            }
             setBannerMsg('Housing Society credentials & block schema saved.');
             await onRefreshPublic();
           }}
@@ -1182,16 +1365,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 };
 
 /* -------------------------------------------------------------------------- */
-/* Admin Listing Full CRUD Modal                                              */
+/* Admin Listing Full CRUD Modal (Agency & On Behalf of Clients)              */
 /* -------------------------------------------------------------------------- */
 const AdminListingEditorModal: React.FC<{
   societies: HousingSociety[];
   existing: PropertyListing | null;
+  existingContact?: ListingSellerContact;
+  initialSocietyId?: string;
   adminUid: string;
+  isAdminFirebase: boolean;
+  onLinkGoogle: () => Promise<void>;
   onClose: () => void;
   onSaved: () => Promise<void>;
-}> = ({societies, existing, adminUid, onClose, onSaved}) => {
-  const [societyId, setSocietyId] = useState(existing?.societyId || societies[0]?.id || '');
+}> = ({
+  societies,
+  existing,
+  existingContact,
+  initialSocietyId,
+  adminUid,
+  isAdminFirebase,
+  onLinkGoogle,
+  onClose,
+  onSaved,
+}) => {
+  const [societyId, setSocietyId] = useState(
+    existing?.societyId || initialSocietyId || societies[0]?.id || ''
+  );
   const [purpose, setPurpose] = useState<ListingPurpose>(existing?.purpose || 'SELL');
   const [areaStatus, setAreaStatus] = useState<AreaStatus>(existing?.areaStatus || 'DEVELOPED');
   const [blockName, setBlockName] = useState(existing?.blockName || '');
@@ -1210,37 +1409,77 @@ const AdminListingEditorModal: React.FC<{
   const [status, setStatus] = useState<ListingStatus>(existing?.status || 'APPROVED');
   const [photos, setPhotos] = useState<string[]>(existing?.photos || []);
   const [videoUrl, setVideoUrl] = useState(existing?.videoUrl || '');
+
+  // Client / Seller Details (On Behalf of Client — Private Escrow Vault)
+  const [clientName, setClientName] = useState(existingContact?.sellerName || '');
+  const [clientPhone, setClientPhone] = useState(existingContact?.sellerPhone || '');
+  const [clientEmail, setClientEmail] = useState(existingContact?.sellerEmail || '');
+
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
   const soc = societies.find((s) => s.id === societyId);
+  const suggestedBlocks = useMemo(() => {
+    if (!soc) return [];
+    return areaStatus === 'DEVELOPED'
+      ? soc.developedBlocks
+      : soc.underDevelopedBlocks.length > 0
+      ? soc.underDevelopedBlocks
+      : soc.developedBlocks;
+  }, [soc, areaStatus]);
 
   const handleAddPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []).slice(0, 5 - photos.length);
-    const id = existing?.id || `prop-${Date.now()}`;
-    const uploaded: string[] = [];
-    for (let i = 0; i < files.length; i++) {
-      uploaded.push(await uploadCompressedPhoto(files[i], id, photos.length + i));
+    if (files.length === 0) return;
+    setErr('');
+    try {
+      const id = existing?.id || `prop-${Date.now()}`;
+      const uploaded: string[] = [];
+      for (let i = 0; i < files.length; i++) {
+        uploaded.push(await uploadCompressedPhoto(files[i], id, photos.length + i));
+      }
+      setPhotos((prev) => [...prev, ...uploaded].slice(0, 5));
+    } catch (uploadErr) {
+      setErr(formatAppError(uploadErr, 'Could not process selected photo.'));
+    } finally {
+      e.target.value = '';
     }
-    setPhotos((prev) => [...prev, ...uploaded].slice(0, 5));
-    e.target.value = '';
-  };
-
-  const handleAddVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const id = existing?.id || `prop-${Date.now()}`;
-    const res = await uploadWalkthroughVideo(file, id);
-    if (res.url) setVideoUrl(res.url);
-    else if (res.note) setErr(res.note);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!soc) {
-      setErr('Select a Housing Society.');
+    if (!isAdminFirebase) {
+      setErr(`Please link your Google Admin account (${OFFICIAL_ADMIN_EMAIL}) first to save to Cloud Firestore.`);
       return;
     }
+    if (!soc) {
+      setErr('Select a Housing Society first (or add one under the Societies tab).');
+      return;
+    }
+    if (sizeLabel.trim().length < 2) {
+      setErr('Size must be at least 2 characters (e.g. 5 Marla, 1 Kanal).');
+      return;
+    }
+    let normalizedVideoUrl = '';
+    if (videoUrl.trim()) {
+      const parsedYt = normalizeYouTubeUrl(videoUrl);
+      if (!parsedYt) {
+        setErr('Enter a valid YouTube video link (e.g. https://www.youtube.com/watch?v=... or https://youtu.be/...).');
+        return;
+      }
+      normalizedVideoUrl = parsedYt;
+    }
+
+    let finalClientPhone = '+923008006322';
+    if (clientPhone.trim()) {
+      const normalized = normalizePkPhone(clientPhone);
+      if (!normalized) {
+        setErr('Enter a valid Pakistani client mobile number (+923XXXXXXXXX or 03XXXXXXXXX), or leave blank for Agency Desk.');
+        return;
+      }
+      finalClientPhone = normalized;
+    }
+
     setSaving(true);
     setErr('');
     try {
@@ -1254,18 +1493,18 @@ const AdminListingEditorModal: React.FC<{
           city: soc.city,
           purpose,
           areaStatus,
-          blockName: blockName.trim() || soc.developedBlocks[0] || 'Main Block',
+          blockName: blockName.trim() || suggestedBlocks[0] || 'Main Block',
           category,
           propertyType,
           sizeLabel: sizeLabel.trim(),
           plotNumber: plotNumber.trim(),
-          pricePkr: Number(pricePkr) || 0,
-          landCostPkr: Number(landCostPkr) || 0,
-          developmentChargesPkr: Number(devChargesPkr) || 0,
-          paidAmountPkr: Number(paidAmountPkr) || 0,
+          pricePkr: Math.max(0, Number(pricePkr) || 0),
+          landCostPkr: Math.max(0, Number(landCostPkr) || 0),
+          developmentChargesPkr: Math.max(0, Number(devChargesPkr) || 0),
+          paidAmountPkr: Math.max(0, Number(paidAmountPkr) || 0),
           description: description.trim(),
           photos,
-          videoUrl,
+          videoUrl: normalizedVideoUrl,
           mapLat: coords.lat,
           mapLng: coords.lng,
           mapsUrl: mapsUrl.trim() || buildGoogleMapsUrl(coords.lat, coords.lng),
@@ -1277,19 +1516,17 @@ const AdminListingEditorModal: React.FC<{
           rejectionReason: existing?.rejectionReason || '',
         },
         !existing,
-        !existing
-          ? {
-              listingId: id,
-              sellerId: adminUid,
-              sellerName: 'GREEN Properties Verified Desk',
-              sellerPhone: '+923008006322',
-              sellerEmail: OFFICIAL_ADMIN_EMAIL,
-            }
-          : undefined
+        {
+          listingId: id,
+          sellerId: existing?.sellerId || adminUid,
+          sellerName: clientName.trim() || 'GREEN Properties Verified Desk',
+          sellerPhone: finalClientPhone,
+          sellerEmail: clientEmail.trim() || OFFICIAL_ADMIN_EMAIL,
+        }
       );
       await onSaved();
     } catch (error) {
-      setErr(error instanceof Error ? error.message : 'Save failed.');
+      setErr(formatAppError(error, 'Save failed.'));
     } finally {
       setSaving(false);
     }
@@ -1302,16 +1539,81 @@ const AdminListingEditorModal: React.FC<{
         className="w-full max-w-2xl bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden my-auto max-h-[90vh] flex flex-col"
       >
         <div className="px-6 py-4 bg-[#1F3B08] text-white flex items-center justify-between">
-          <h3 className="text-base font-bold">
-            {existing ? 'Edit Inventory Property' : 'Add New Verified Property'}
-          </h3>
+          <div>
+            <h3 className="text-base font-bold">
+              {existing ? 'Edit Client / Agency Property' : 'Add Real Estate on Behalf of Client'}
+            </h3>
+            <p className="text-[11px] text-white/75">
+              Post verified properties in any Housing Society; client contact remains private in Escrow.
+            </p>
+          </div>
           <button type="button" onClick={onClose} className="p-1 text-white/80 hover:text-white">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <div className="p-6 overflow-y-auto space-y-4 text-xs">
-          {err && <div className="p-3 rounded-xl bg-red-50 text-red-700">{err}</div>}
+          {!isAdminFirebase && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-wrap items-center justify-between gap-2">
+              <span>Link your Google Admin session ({OFFICIAL_ADMIN_EMAIL}) to publish to Firestore.</span>
+              <button
+                type="button"
+                onClick={() => void onLinkGoogle()}
+                className="px-3 py-1.5 rounded-lg bg-[#1F3B08] text-white font-bold"
+              >
+                Link Google
+              </button>
+            </div>
+          )}
+
+          {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700">{err}</div>}
+
+          {societies.length === 0 && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">
+              No Housing Societies found in Firestore. Please add a Housing Society first in the <strong>Societies</strong> tab.
+            </div>
+          )}
+
+          {/* Private Client / Owner Escrow Details */}
+          <div className="p-3.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-[#1F3B08]">
+                On Behalf of Client (Private Escrow Contact — Hidden from Public)
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block font-semibold text-[#111111] mb-1">Client / Owner Name</label>
+                <input
+                  type="text"
+                  value={clientName}
+                  onChange={(e) => setClientName(e.target.value)}
+                  placeholder="e.g. Tariq Mahmood (or Agency Desk)"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-[#111111] mb-1">Client Mobile (+92 / 03XX)</label>
+                <input
+                  type="tel"
+                  value={clientPhone}
+                  onChange={(e) => setClientPhone(e.target.value)}
+                  placeholder="03001234567 (optional)"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-[#111111] mb-1">Client Email (Optional)</label>
+                <input
+                  type="email"
+                  value={clientEmail}
+                  onChange={(e) => setClientEmail(e.target.value)}
+                  placeholder="client@email.com"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white"
+                />
+              </div>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -1319,25 +1621,43 @@ const AdminListingEditorModal: React.FC<{
               <select
                 value={societyId}
                 onChange={(e) => setSocietyId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white"
               >
                 {societies.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name} ({s.city})
+                    {s.name} ({s.city}) {s.isComingSoon ? '· Coming Soon' : ''}
                   </option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block font-semibold mb-1">Block Name</label>
+              <label className="block font-semibold mb-1">Block / Sector Name</label>
               <input
                 type="text"
                 required
                 value={blockName}
                 onChange={(e) => setBlockName(e.target.value)}
-                placeholder="e.g. Phase 6 - Block C"
+                placeholder={suggestedBlocks[0] ? `e.g. ${suggestedBlocks[0]}` : 'e.g. Phase 6 - Block C'}
                 className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
               />
+              {suggestedBlocks.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {suggestedBlocks.slice(0, 8).map((blk) => (
+                    <button
+                      key={blk}
+                      type="button"
+                      onClick={() => setBlockName(blk)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors cursor-pointer ${
+                        blockName === blk
+                          ? 'bg-[#1F3B08] text-white border-[#1F3B08]'
+                          : 'bg-[#F5F7F4] text-[#1F3B08] border-[#1F3B08]/15 hover:border-[#6BB11E]'
+                      }`}
+                    >
+                      {blk}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <div>
               <label className="block font-semibold mb-1">Purpose</label>
@@ -1408,6 +1728,7 @@ const AdminListingEditorModal: React.FC<{
               <label className="block font-semibold mb-1">Asking Price / Monthly Rent (PKR)</label>
               <input
                 type="number"
+                min={0}
                 required
                 value={pricePkr}
                 onChange={(e) => setPricePkr(e.target.value)}
@@ -1434,6 +1755,7 @@ const AdminListingEditorModal: React.FC<{
                 <label className="block font-semibold mb-1">Land Cost (PKR)</label>
                 <input
                   type="number"
+                  min={0}
                   value={landCostPkr}
                   onChange={(e) => setLandCostPkr(e.target.value)}
                   className="w-full px-2.5 py-1.5 rounded border border-[#1F3B08]/20 bg-white"
@@ -1443,6 +1765,7 @@ const AdminListingEditorModal: React.FC<{
                 <label className="block font-semibold mb-1">Dev Charges (PKR)</label>
                 <input
                   type="number"
+                  min={0}
                   value={devChargesPkr}
                   onChange={(e) => setDevChargesPkr(e.target.value)}
                   className="w-full px-2.5 py-1.5 rounded border border-[#1F3B08]/20 bg-white"
@@ -1452,6 +1775,7 @@ const AdminListingEditorModal: React.FC<{
                 <label className="block font-semibold mb-1">Paid Amount (PKR)</label>
                 <input
                   type="number"
+                  min={0}
                   value={paidAmountPkr}
                   onChange={(e) => setPaidAmountPkr(e.target.value)}
                   className="w-full px-2.5 py-1.5 rounded border border-[#1F3B08]/20 bg-white"
@@ -1504,11 +1828,16 @@ const AdminListingEditorModal: React.FC<{
                 </label>
               )}
             </div>
-            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border bg-white cursor-pointer font-semibold text-[#1F3B08]">
-              <Film className="w-3.5 h-3.5" />
-              {videoUrl ? 'Replace Walkthrough Video' : 'Upload Walkthrough Video'}
-              <input type="file" accept="video/*" onChange={handleAddVideo} className="hidden" />
-            </label>
+            <div className="pt-1">
+              <label className="block font-semibold mb-1">YouTube Video Link (Optional)</label>
+              <input
+                type="url"
+                value={videoUrl}
+                onChange={(e) => setVideoUrl(e.target.value)}
+                placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white font-mono"
+              />
+            </div>
           </div>
         </div>
 
@@ -1518,8 +1847,8 @@ const AdminListingEditorModal: React.FC<{
           </button>
           <button
             type="submit"
-            disabled={saving}
-            className="px-5 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A]"
+            disabled={saving || societies.length === 0}
+            className="px-5 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A] disabled:opacity-50 cursor-pointer"
           >
             {saving ? 'Saving...' : 'Save Property'}
           </button>
@@ -1534,9 +1863,12 @@ const AdminListingEditorModal: React.FC<{
 /* -------------------------------------------------------------------------- */
 const AdminSocietyEditorModal: React.FC<{
   existing: HousingSociety | null;
+  existingIds: string[];
+  isAdminFirebase: boolean;
+  onLinkGoogle: () => Promise<void>;
   onClose: () => void;
   onSaved: () => Promise<void>;
-}> = ({existing, onClose, onSaved}) => {
+}> = ({existing, existingIds, isAdminFirebase, onLinkGoogle, onClose, onSaved}) => {
   const [name, setName] = useState(existing?.name || '');
   const [city, setCity] = useState(existing?.city || 'Lahore');
   const [description, setDescription] = useState(existing?.description || '');
@@ -1569,10 +1901,26 @@ const AdminSocietyEditorModal: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdminFirebase) {
+      setErr(`Please link your Google Admin account (${OFFICIAL_ADMIN_EMAIL}) first to save to Cloud Firestore.`);
+      return;
+    }
+    if (name.trim().length < 2 || city.trim().length < 2) {
+      setErr('Society Name and City must each be at least 2 characters.');
+      return;
+    }
+    if (agentName.trim().length < 2 || agentDesignation.trim().length < 2 || agentPhone.trim().length < 6) {
+      setErr('Assigned Agent Name, Designation (min 2 chars), and Phone (min 6 chars) are required.');
+      return;
+    }
+
     setSaving(true);
     setErr('');
     try {
-      const id = existing?.id || sanitizeId(name);
+      let id = existing?.id || sanitizeId(name);
+      if (!existing && existingIds.includes(id)) {
+        id = `${id.slice(0, 70)}-${Date.now().toString(36).slice(-4)}`;
+      }
       const parseBlocks = (raw: string) =>
         raw
           .split(/[,\n]/)
@@ -1588,9 +1936,9 @@ const AdminSocietyEditorModal: React.FC<{
           description: description.trim(),
           isComingSoon,
           approvalAuthority,
-          nocNumber: nocNumber.trim(),
-          transferOffice: transferOffice.trim(),
-          helpline: helpline.trim(),
+          nocNumber: nocNumber.trim() || 'Under Verification',
+          transferOffice: transferOffice.trim() || `${name.trim()} Site Office, ${city.trim()}`,
+          helpline: helpline.trim() || '+92 300 8006322',
           developedBlocks: parseBlocks(devBlocksText),
           underDevelopedBlocks: parseBlocks(underDevBlocksText),
           allowSellFlow,
@@ -1606,7 +1954,7 @@ const AdminSocietyEditorModal: React.FC<{
       );
       await onSaved();
     } catch (error) {
-      setErr(error instanceof Error ? error.message : 'Failed to save housing society.');
+      setErr(formatAppError(error, 'Failed to save housing society.'));
     } finally {
       setSaving(false);
     }
@@ -1628,7 +1976,20 @@ const AdminSocietyEditorModal: React.FC<{
         </div>
 
         <div className="p-6 overflow-y-auto space-y-4 text-xs">
-          {err && <div className="p-3 rounded-xl bg-red-50 text-red-700">{err}</div>}
+          {!isAdminFirebase && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-wrap items-center justify-between gap-2">
+              <span>Link your Google Admin session ({OFFICIAL_ADMIN_EMAIL}) to save Housing Societies.</span>
+              <button
+                type="button"
+                onClick={() => void onLinkGoogle()}
+                className="px-3 py-1.5 rounded-lg bg-[#1F3B08] text-white font-bold"
+              >
+                Link Google
+              </button>
+            </div>
+          )}
+
+          {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700">{err}</div>}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -1638,6 +1999,7 @@ const AdminSocietyEditorModal: React.FC<{
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Etihad Town Phase 2"
                 className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
               />
             </div>
@@ -1666,32 +2028,32 @@ const AdminSocietyEditorModal: React.FC<{
               </select>
             </div>
             <div>
-              <label className="block font-semibold mb-1">NOC Reference Number</label>
+              <label className="block font-semibold mb-1">NOC Reference Number (Optional)</label>
               <input
                 type="text"
-                required
                 value={nocNumber}
                 onChange={(e) => setNocNumber(e.target.value)}
+                placeholder="e.g. LDA/DMP-I/2025/412"
                 className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 font-mono"
               />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Registry / Transfer Office Address</label>
+              <label className="block font-semibold mb-1">Site Office Address (Optional)</label>
               <input
                 type="text"
-                required
                 value={transferOffice}
                 onChange={(e) => setTransferOffice(e.target.value)}
+                placeholder="e.g. Main Raiwind Road Site Office, Lahore"
                 className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
               />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Official Verification Helpline</label>
+              <label className="block font-semibold mb-1">Official Verification Helpline (Optional)</label>
               <input
                 type="text"
-                required
                 value={helpline}
                 onChange={(e) => setHelpline(e.target.value)}
+                placeholder="e.g. 042-111-000-000"
                 className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 font-mono"
               />
             </div>
@@ -1794,7 +2156,7 @@ const AdminSocietyEditorModal: React.FC<{
           <button
             type="submit"
             disabled={saving}
-            className="px-5 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A]"
+            className="px-5 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A] disabled:opacity-50 cursor-pointer"
           >
             {saving ? 'Saving...' : 'Save Housing Society'}
           </button>

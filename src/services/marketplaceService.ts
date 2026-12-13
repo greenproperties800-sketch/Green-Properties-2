@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   orderBy,
@@ -230,15 +231,29 @@ export async function adminSaveListing(
   };
 
   try {
+    const sanitizedContact = sellerContact
+      ? {
+          listingId: listing.id,
+          sellerId: sellerContact.sellerId,
+          sellerName:
+            clampStr(sellerContact.sellerName, VALIDATION_LIMITS.displayNameMaxLength) ||
+            'GREEN Properties Verified Desk',
+          sellerPhone:
+            clampStr(sellerContact.sellerPhone, VALIDATION_LIMITS.phoneMaxLength) ||
+            '+923008006322',
+          sellerEmail: clampStr(sellerContact.sellerEmail, VALIDATION_LIMITS.emailMaxLength),
+        }
+      : null;
+
     if (isNew) {
       const batch = writeBatch(db);
       batch.set(listingRef, {
         ...sanitized,
         createdAt: serverTimestamp(),
       });
-      if (sellerContact) {
+      if (sanitizedContact) {
         batch.set(doc(db, 'listingSellerContacts', listing.id), {
-          ...sellerContact,
+          ...sanitizedContact,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -246,6 +261,24 @@ export async function adminSaveListing(
       await batch.commit();
     } else {
       await updateDoc(listingRef, sanitized);
+      if (sanitizedContact) {
+        const contactRef = doc(db, 'listingSellerContacts', listing.id);
+        const existingContact = await getDoc(contactRef);
+        if (existingContact.exists()) {
+          await updateDoc(contactRef, {
+            sellerName: sanitizedContact.sellerName,
+            sellerPhone: sanitizedContact.sellerPhone,
+            sellerEmail: sanitizedContact.sellerEmail,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(contactRef, {
+            ...sanitizedContact,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
     }
   } catch (err) {
     handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);

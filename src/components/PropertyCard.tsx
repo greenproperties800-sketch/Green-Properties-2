@@ -2,11 +2,17 @@ import React, {useState} from 'react';
 import {
   ChevronLeft,
   ChevronRight,
-  Film,
+  ExternalLink,
+  Images,
   MapPin,
+  Play,
   ShieldCheck,
 } from 'lucide-react';
-import {formatCompactPkr, formatPkrPrice} from '../lib/formatters';
+import {
+  extractYouTubeVideoId,
+  formatCompactPkr,
+  formatPkrPrice,
+} from '../lib/formatters';
 import {PropertyListing} from '../types/realestate';
 
 interface PropertyCardProps {
@@ -20,24 +26,24 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
   allowPlotNumber = true,
   onInterested,
 }) => {
-  const mediaItems: Array<{type: 'photo' | 'video'; url: string}> = [
-    ...listing.photos.slice(0, 5).map((url) => ({type: 'photo' as const, url})),
-    ...(listing.videoUrl ? [{type: 'video' as const, url: listing.videoUrl}] : []),
-  ];
+  const photos = listing.photos.slice(0, 5);
+  const [photoIdx, setPhotoIdx] = useState(0);
+  const [showVideo, setShowVideo] = useState(false);
 
-  const [mediaIdx, setMediaIdx] = useState(0);
-  const currentMedia = mediaItems[mediaIdx] || null;
+  const youtubeId = listing.videoUrl ? extractYouTubeVideoId(listing.videoUrl) : null;
+  const hasVideo = Boolean(listing.videoUrl && listing.videoUrl.trim().length > 0);
+  const currentPhoto = photos[photoIdx] || null;
 
-  const nextMedia = (e: React.MouseEvent) => {
+  const nextPhoto = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (mediaItems.length <= 1) return;
-    setMediaIdx((i) => (i + 1) % mediaItems.length);
+    if (photos.length <= 1) return;
+    setPhotoIdx((i) => (i + 1) % photos.length);
   };
 
-  const prevMedia = (e: React.MouseEvent) => {
+  const prevPhoto = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (mediaItems.length <= 1) return;
-    setMediaIdx((i) => (i - 1 + mediaItems.length) % mediaItems.length);
+    if (photos.length <= 1) return;
+    setPhotoIdx((i) => (i - 1 + photos.length) % photos.length);
   };
 
   const isUnderDevSale =
@@ -45,24 +51,32 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
 
   return (
     <article className="bg-white rounded-2xl border border-[#1F3B08]/12 overflow-hidden flex flex-col justify-between hover:shadow-md transition-shadow">
-      {/* Interactive Media Carousel (Up to 5 Photos + 1 Walkthrough Video) */}
+      {/* Interactive Photo Carousel + Left-Corner YouTube Video Tab */}
       <div>
         <div className="relative aspect-[4/3] bg-[#0F3A1A]/10 overflow-hidden">
-          {currentMedia ? (
-            currentMedia.type === 'video' ? (
+          {showVideo && hasVideo ? (
+            youtubeId ? (
+              <iframe
+                src={`https://www.youtube-nocookie.com/embed/${youtubeId}?rel=0`}
+                title={`${listing.sizeLabel} ${listing.propertyType} Walkthrough`}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+                className="w-full h-full border-0 bg-black"
+              />
+            ) : (
               <video
-                src={currentMedia.url}
+                src={listing.videoUrl}
                 controls
                 className="w-full h-full object-cover bg-black"
               />
-            ) : (
-              <img
-                src={currentMedia.url}
-                alt={`${listing.sizeLabel} ${listing.propertyType} in ${listing.societyName}`}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
             )
+          ) : currentPhoto ? (
+            <img
+              src={currentPhoto}
+              alt={`${listing.sizeLabel} ${listing.propertyType} in ${listing.societyName}`}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#F5F7F4] to-[#E7EFE2] text-[#1F3B08] p-4 text-center">
               <ShieldCheck className="w-8 h-8 text-[#6BB11E] mb-1.5" />
@@ -71,46 +85,46 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           )}
 
           {/* Top Gradient Scrim + Purpose / Area Status Tags */}
-          <div className="absolute inset-x-0 top-0 p-3 flex items-center justify-between gap-2 bg-gradient-to-b from-black/55 to-transparent pointer-events-none">
-            <span
-              className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide text-white ${
-                listing.purpose === 'SELL' ? 'bg-[#6BB11E]' : 'bg-[#1F3B08]'
-              }`}
-            >
-              {listing.purpose === 'SELL' ? 'FOR SALE' : 'FOR RENT'}
-            </span>
-            <span className="px-2 py-0.5 rounded-md bg-black/65 text-white text-[11px] font-medium backdrop-blur-xs">
-              {listing.areaStatus === 'DEVELOPED' ? 'Developed' : 'Under Development'}
-            </span>
-          </div>
+          {!showVideo && (
+            <div className="absolute inset-x-0 top-0 p-3 flex items-center justify-between gap-2 bg-gradient-to-b from-black/55 to-transparent pointer-events-none">
+              <span
+                className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide text-white ${
+                  listing.purpose === 'SELL' ? 'bg-[#6BB11E]' : 'bg-[#1F3B08]'
+                }`}
+              >
+                {listing.purpose === 'SELL' ? 'FOR SALE' : 'FOR RENT'}
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-black/65 text-white text-[11px] font-medium backdrop-blur-xs">
+                {listing.areaStatus === 'DEVELOPED' ? 'Developed' : 'Under Development'}
+              </span>
+            </div>
+          )}
 
-          {/* Media Carousel Controls */}
-          {mediaItems.length > 1 && (
+          {/* Photo Carousel Controls */}
+          {!showVideo && photos.length > 1 && (
             <>
               <button
                 type="button"
-                onClick={prevMedia}
-                aria-label="Previous media"
+                onClick={prevPhoto}
+                aria-label="Previous photo"
                 className="absolute left-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/55 text-white flex items-center justify-center hover:bg-black/75 transition-colors cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={nextMedia}
-                aria-label="Next media"
+                onClick={nextPhoto}
+                aria-label="Next photo"
                 className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/55 text-white flex items-center justify-center hover:bg-black/75 transition-colors cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
-              <div className="absolute bottom-2 inset-x-0 flex items-center justify-center gap-1.5 pointer-events-none">
-                {mediaItems.map((m, idx) => (
+              <div className="absolute bottom-2.5 right-3 flex items-center gap-1.5 pointer-events-none">
+                {photos.map((_, idx) => (
                   <span
                     key={idx}
                     className={`h-1.5 rounded-full transition-all ${
-                      idx === mediaIdx
-                        ? 'w-4 bg-white'
-                        : 'w-1.5 bg-white/60'
+                      idx === photoIdx ? 'w-4 bg-white' : 'w-1.5 bg-white/60'
                     }`}
                   />
                 ))}
@@ -118,18 +132,46 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
             </>
           )}
 
-          {listing.videoUrl && currentMedia?.type !== 'video' && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMediaIdx(mediaItems.length - 1);
-              }}
-              className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-black/75 text-white text-[10px] font-semibold flex items-center gap-1 hover:bg-black cursor-pointer"
-            >
-              <Film className="w-3 h-3 text-[#6BB11E]" />
-              Video
-            </button>
+          {/* Left-Corner YouTube Video Tab (Shown only when YouTube video link is provided) */}
+          {hasVideo && (
+            <div className="absolute bottom-2 left-2 z-10 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowVideo((v) => !v);
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer ${
+                  showVideo
+                    ? 'bg-[#1F3B08] text-white hover:bg-[#0F3A1A]'
+                    : 'bg-black/80 text-white hover:bg-red-600'
+                }`}
+              >
+                {showVideo ? (
+                  <>
+                    <Images className="w-3.5 h-3.5 text-[#6BB11E]" />
+                    Photos
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5 text-red-500 fill-red-500" />
+                    YouTube Video
+                  </>
+                )}
+              </button>
+              {showVideo && (
+                <a
+                  href={listing.videoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="px-2 py-1 rounded-md bg-black/75 text-white text-[10px] font-semibold flex items-center gap-1 hover:bg-black"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  Watch
+                </a>
+              )}
+            </div>
           )}
         </div>
 
