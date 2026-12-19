@@ -21,7 +21,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import {useAuth} from '../contexts/AuthContext';
+import {formatAuthError, useAuth} from '../contexts/AuthContext';
 import {OFFICIAL_ADMIN_EMAIL} from '../lib/firebase';
 import {
   buildGoogleMapsUrl,
@@ -51,6 +51,7 @@ import {
   ApprovalAuthority,
   AreaStatus,
   BuyerLead,
+  DEFAULT_PREDEFINED_SIZES,
   HousingSociety,
   LeadStatus,
   ListingPurpose,
@@ -60,10 +61,27 @@ import {
   PropertyListing,
   PropertyType,
   RejectionTag,
+  VALIDATION_LIMITS,
 } from '../types/realestate';
 
 type AdminTab = 'overview' | 'audits' | 'inventory' | 'societies' | 'leads';
 type AuditFilterTab = 'PENDING' | 'DISAPPROVED' | 'APPROVED' | 'ALL';
+
+const COMMON_PAKISTAN_SIZES = [
+  '3 Marla',
+  '3.5 Marla',
+  '5 Marla',
+  '7 Marla',
+  '8 Marla',
+  '10 Marla',
+  '12 Marla',
+  '1 Kanal',
+  '2 Kanal',
+  '4 Kanal',
+  '125 Sq. Yds',
+  '250 Sq. Yds',
+  '500 Sq. Yds',
+];
 
 const REJECTION_TAGS: RejectionTag[] = [
   'WATERMARK_PHONE_DETECTED',
@@ -177,14 +195,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     };
   }, [listings, leads, societies]);
 
-  const handleLinkGoogleAdmin = async () => {
+  const handleLinkGoogleAdmin = (): Promise<void> => {
+    const authPromise = signInWithGoogle('BUYER', 'admin-link');
     setErrorMsg('');
-    try {
-      await signInWithGoogle('BUYER');
-      await loadAdminData();
-    } catch (err) {
-      setErrorMsg(formatAppError(err, 'Google Admin verification failed.'));
-    }
+    return authPromise
+      .then(async ({isAdminEmail, redirected}) => {
+        if (redirected) {
+          setBannerMsg('Popup was blocked by your browser — redirecting to Google Sign-In...');
+          return;
+        }
+        if (!isAdminEmail) {
+          setErrorMsg(
+            `Please sign in with the official Admin Google account (${OFFICIAL_ADMIN_EMAIL}).`
+          );
+          return;
+        }
+        await loadAdminData();
+      })
+      .catch((err) => {
+        setErrorMsg(formatAuthError(err, 'Google Admin verification failed.'));
+      });
   };
 
   const handleSeedDatabase = async () => {
@@ -415,8 +445,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => void signInWithGoogle('BUYER').then(() => loadAdminData())}
-              className="px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold whitespace-nowrap shrink-0"
+              onClick={() => void handleLinkGoogleAdmin()}
+              className="px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
             >
               Link Google ({OFFICIAL_ADMIN_EMAIL})
             </button>
@@ -871,8 +901,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {soc.approvalAuthority}
                           </span>
                         </div>
-                        <div className="text-xs text-[#5A6558] font-mono">
-                          NOC: {soc.nocNumber || 'Pending'} · Helpline: {soc.helpline || 'Agency Desk'}
+                        <div className="text-xs text-[#5A6558]">
+                          Site Office: <strong className="text-[#111111]">{soc.transferOffice}</strong>
                         </div>
                         <div className="text-xs text-[#111111]">
                           Agent: <strong>{soc.agentName}</strong> ({soc.agentDesignation}) ·{' '}
@@ -884,6 +914,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <div className="text-[11px] text-[#5A6558]">
                           Under-Dev ({soc.underDevelopedBlocks.length}):{' '}
                           {soc.underDevelopedBlocks.join(', ') || 'None'}
+                        </div>
+                        <div className="text-[11px] text-[#5A6558]">
+                          Plot Sizes ({(soc.predefinedSizes?.length ? soc.predefinedSizes : DEFAULT_PREDEFINED_SIZES).length}):{' '}
+                          {(soc.predefinedSizes?.length ? soc.predefinedSizes : DEFAULT_PREDEFINED_SIZES).join(', ')}{' '}
+                          <span className="text-[#1F3B08] font-semibold">+ OTHERS</span>
                         </div>
                         <div className="text-[11px] text-[#1F3B08] font-medium">
                           Listings: {socListingCount} · Flows: {soc.allowSellFlow ? 'SELL ' : ''}
@@ -1427,6 +1462,12 @@ const AdminListingEditorModal: React.FC<{
       ? soc.underDevelopedBlocks
       : soc.developedBlocks;
   }, [soc, areaStatus]);
+  const suggestedSizes = useMemo(() => {
+    if (soc?.predefinedSizes && soc.predefinedSizes.length > 0) {
+      return soc.predefinedSizes;
+    }
+    return DEFAULT_PREDEFINED_SIZES;
+  }, [soc]);
 
   const handleAddPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []).slice(0, 5 - photos.length);
@@ -1710,10 +1751,30 @@ const AdminListingEditorModal: React.FC<{
               <input
                 type="text"
                 required
+                maxLength={VALIDATION_LIMITS.sizeLabelMaxLength}
                 value={sizeLabel}
                 onChange={(e) => setSizeLabel(e.target.value)}
+                placeholder="Select below or enter custom size"
                 className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
               />
+              {suggestedSizes.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {suggestedSizes.slice(0, 10).map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => setSizeLabel(sz)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors cursor-pointer ${
+                        sizeLabel === sz
+                          ? 'bg-[#1F3B08] text-white border-[#1F3B08]'
+                          : 'bg-[#F5F7F4] text-[#1F3B08] border-[#1F3B08]/15 hover:border-[#6BB11E]'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <div>
               <label className="block font-semibold mb-1">Plot / Unit Number</label>
@@ -1876,14 +1937,18 @@ const AdminSocietyEditorModal: React.FC<{
   const [approvalAuthority, setApprovalAuthority] = useState<ApprovalAuthority>(
     existing?.approvalAuthority || 'LDA Approved'
   );
-  const [nocNumber, setNocNumber] = useState(existing?.nocNumber || '');
   const [transferOffice, setTransferOffice] = useState(existing?.transferOffice || '');
-  const [helpline, setHelpline] = useState(existing?.helpline || '');
   const [devBlocksText, setDevBlocksText] = useState(
     existing?.developedBlocks.join(', ') || 'Block A, Block B'
   );
   const [underDevBlocksText, setUnderDevBlocksText] = useState(
     existing?.underDevelopedBlocks.join(', ') || 'Extension Block'
+  );
+  const [predefinedSizesText, setPredefinedSizesText] = useState(
+    (existing?.predefinedSizes && existing.predefinedSizes.length > 0
+      ? existing.predefinedSizes
+      : DEFAULT_PREDEFINED_SIZES
+    ).join(', ')
   );
   const [allowSellFlow, setAllowSellFlow] = useState(existing?.allowSellFlow ?? true);
   const [allowRentFlow, setAllowRentFlow] = useState(existing?.allowRentFlow ?? true);
@@ -1899,6 +1964,26 @@ const AdminSocietyEditorModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
+  const parseSizes = (raw: string) =>
+    Array.from(
+      new Set(
+        raw
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 2 && s.toUpperCase() !== 'OTHERS')
+      )
+    ).slice(0, VALIDATION_LIMITS.maxSizesPerList);
+
+  const activeSizeList = useMemo(() => parseSizes(predefinedSizesText), [predefinedSizesText]);
+
+  const toggleQuickSize = (size: string) => {
+    const current = parseSizes(predefinedSizesText);
+    const next = current.includes(size)
+      ? current.filter((item) => item !== size)
+      : [...current, size];
+    setPredefinedSizesText(next.join(', '));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdminFirebase) {
@@ -1907,6 +1992,15 @@ const AdminSocietyEditorModal: React.FC<{
     }
     if (name.trim().length < 2 || city.trim().length < 2) {
       setErr('Society Name and City must each be at least 2 characters.');
+      return;
+    }
+    if (transferOffice.trim().length < 3) {
+      setErr('Site Office Address is compulsory (minimum 3 characters).');
+      return;
+    }
+    const parsedSizes = parseSizes(predefinedSizesText);
+    if (parsedSizes.length === 0) {
+      setErr('Add at least 1 predefined plot/property size (e.g. 5 Marla, 10 Marla, 1 Kanal).');
       return;
     }
     if (agentName.trim().length < 2 || agentDesignation.trim().length < 2 || agentPhone.trim().length < 6) {
@@ -1936,11 +2030,12 @@ const AdminSocietyEditorModal: React.FC<{
           description: description.trim(),
           isComingSoon,
           approvalAuthority,
-          nocNumber: nocNumber.trim() || 'Under Verification',
-          transferOffice: transferOffice.trim() || `${name.trim()} Site Office, ${city.trim()}`,
-          helpline: helpline.trim() || '+92 300 8006322',
+          nocNumber: existing?.nocNumber || '',
+          transferOffice: transferOffice.trim(),
+          helpline: existing?.helpline || '',
           developedBlocks: parseBlocks(devBlocksText),
           underDevelopedBlocks: parseBlocks(underDevBlocksText),
+          predefinedSizes: parsedSizes,
           allowSellFlow,
           allowRentFlow,
           allowUnderDeveloped,
@@ -2028,33 +2123,16 @@ const AdminSocietyEditorModal: React.FC<{
               </select>
             </div>
             <div>
-              <label className="block font-semibold mb-1">NOC Reference Number (Optional)</label>
+              <label className="block font-semibold mb-1">
+                Site Office Address <span className="text-red-600">*</span>
+              </label>
               <input
                 type="text"
-                value={nocNumber}
-                onChange={(e) => setNocNumber(e.target.value)}
-                placeholder="e.g. LDA/DMP-I/2025/412"
-                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">Site Office Address (Optional)</label>
-              <input
-                type="text"
+                required
                 value={transferOffice}
                 onChange={(e) => setTransferOffice(e.target.value)}
                 placeholder="e.g. Main Raiwind Road Site Office, Lahore"
                 className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">Official Verification Helpline (Optional)</label>
-              <input
-                type="text"
-                value={helpline}
-                onChange={(e) => setHelpline(e.target.value)}
-                placeholder="e.g. 042-111-000-000"
-                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 font-mono"
               />
             </div>
           </div>
@@ -2088,6 +2166,44 @@ const AdminSocietyEditorModal: React.FC<{
                 className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
               />
             </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-semibold text-[#111111]">
+                Predefined Plot / Property Sizes (comma-separated) <span className="text-red-600">*</span>
+              </label>
+              <span className="text-[11px] text-[#5A6558]">
+                &quot;OTHERS&quot; is automatically added last for custom sizes
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {COMMON_PAKISTAN_SIZES.map((sz) => {
+                const selected = activeSizeList.includes(sz);
+                return (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => toggleQuickSize(sz)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#1F3B08] text-white border-[#1F3B08]'
+                        : 'bg-white text-[#1F3B08] border-[#1F3B08]/20 hover:border-[#6BB11E]'
+                    }`}
+                  >
+                    {selected ? `✓ ${sz}` : `+ ${sz}`}
+                  </button>
+                );
+              })}
+            </div>
+            <textarea
+              rows={2}
+              required
+              value={predefinedSizesText}
+              onChange={(e) => setPredefinedSizesText(e.target.value)}
+              placeholder="e.g. 3 Marla, 5 Marla, 7 Marla, 10 Marla, 1 Kanal, 2 Kanal"
+              className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white"
+            />
           </div>
 
           {/* Assigned Society Agent */}

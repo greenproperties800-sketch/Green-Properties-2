@@ -179,20 +179,32 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
                         <ShieldCheck className="w-3.5 h-3.5 text-[#6BB11E] shrink-0" />
                         <span className="truncate">{soc.approvalAuthority}</span>
                       </div>
-                      <div className="text-[#5A6558] truncate font-mono">
-                        NOC: <span className="text-[#111111]">{soc.nocNumber}</span>
-                      </div>
+                      {soc.nocNumber ? (
+                        <div className="text-[#5A6558] truncate font-mono">
+                          NOC: <span className="text-[#111111]">{soc.nocNumber}</span>
+                        </div>
+                      ) : (
+                        <div className="text-right text-[#1F3B08] font-semibold">
+                          {isSelected ? 'Selected' : 'View Listings →'}
+                        </div>
+                      )}
                       <div className="col-span-2 text-[#5A6558] truncate">
                         Site Office: <span className="text-[#111111]">{soc.transferOffice}</span>
                       </div>
-                      <div className="col-span-2 flex items-center justify-between text-[#5A6558]">
-                        <span>
-                          Helpline: <strong className="text-[#111111] font-mono">{soc.helpline}</strong>
-                        </span>
-                        <span className="text-[#1F3B08] font-semibold">
-                          {isSelected ? 'Selected' : 'View Listings →'}
-                        </span>
-                      </div>
+                      {(soc.helpline || soc.nocNumber) && (
+                        <div className="col-span-2 flex items-center justify-between text-[#5A6558]">
+                          {soc.helpline ? (
+                            <span>
+                              Helpline: <strong className="text-[#111111] font-mono">{soc.helpline}</strong>
+                            </span>
+                          ) : (
+                            <span />
+                          )}
+                          <span className="text-[#1F3B08] font-semibold">
+                            {isSelected ? 'Selected' : 'View Listings →'}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </button>
@@ -210,9 +222,11 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
                   <CheckCircle2 className="w-3.5 h-3.5 text-[#6BB11E]" />
                   {selectedSociety.approvalAuthority}
                 </span>
-                <span className="text-xs font-mono text-[#5A6558]">
-                  NOC Ref: <strong className="text-[#111111]">{selectedSociety.nocNumber}</strong>
-                </span>
+                {selectedSociety.nocNumber && (
+                  <span className="text-xs font-mono text-[#5A6558]">
+                    NOC Ref: <strong className="text-[#111111]">{selectedSociety.nocNumber}</strong>
+                  </span>
+                )}
                 <span className="text-xs text-[#5A6558]">
                   · City: <strong className="text-[#111111]">{selectedSociety.city}</strong>
                 </span>
@@ -248,10 +262,12 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
                   <div className="text-[#5A6558]">{selectedSociety.transferOffice}</div>
                 </div>
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-[#1F3B08]/10">
-                <span className="text-[#5A6558]">Verification Helpline</span>
-                <span className="font-mono font-bold text-[#1F3B08]">{selectedSociety.helpline}</span>
-              </div>
+              {selectedSociety.helpline && (
+                <div className="flex items-center justify-between pt-2 border-t border-[#1F3B08]/10">
+                  <span className="text-[#5A6558]">Verification Helpline</span>
+                  <span className="font-mono font-bold text-[#1F3B08]">{selectedSociety.helpline}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between">
                 <span className="text-[#5A6558]">Developed / Under-Dev</span>
                 <span className="font-semibold text-[#111111] tabular-nums">

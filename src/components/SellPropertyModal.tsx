@@ -20,6 +20,7 @@ import {
 import {createPropertySubmission} from '../services/marketplaceService';
 import {
   AreaStatus,
+  DEFAULT_PREDEFINED_SIZES,
   HousingSociety,
   ListingPurpose,
   PropertyCategory,
@@ -34,18 +35,6 @@ interface SellPropertyModalProps {
   onRequireAuth: () => void;
   onSubmitted: () => void;
 }
-
-const PRESET_SIZES = [
-  '3 Marla',
-  '3.5 Marla',
-  '5 Marla',
-  '7 Marla',
-  '8 Marla',
-  '10 Marla',
-  '1 Kanal',
-  '2 Kanal',
-  'Custom Sq. Ft.',
-];
 
 export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
   open,
@@ -66,8 +55,8 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
   const [blockName, setBlockName] = useState('');
   const [category, setCategory] = useState<PropertyCategory>('RESIDENTIAL');
   const [propertyType, setPropertyType] = useState<PropertyType>('HOUSE');
-  const [sizePreset, setSizePreset] = useState('5 Marla');
-  const [customSqFt, setCustomSqFt] = useState('');
+  const [sizePreset, setSizePreset] = useState(DEFAULT_PREDEFINED_SIZES[2] || '5 Marla');
+  const [customSize, setCustomSize] = useState('');
   const [plotNumber, setPlotNumber] = useState('');
 
   // Financials
@@ -132,6 +121,27 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
       setBlockName(blocks[0]);
     }
   }, [selectedSociety, purpose, areaStatus, blockName]);
+
+  const predefinedSizeOptions = useMemo(() => {
+    const raw =
+      selectedSociety?.predefinedSizes && selectedSociety.predefinedSizes.length > 0
+        ? selectedSociety.predefinedSizes
+        : DEFAULT_PREDEFINED_SIZES;
+    const unique = Array.from(
+      new Set(
+        raw
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 2 && s.toUpperCase() !== 'OTHERS')
+      )
+    );
+    return unique.length > 0 ? unique : DEFAULT_PREDEFINED_SIZES;
+  }, [selectedSociety]);
+
+  useEffect(() => {
+    if (sizePreset !== 'OTHERS' && !predefinedSizeOptions.includes(sizePreset)) {
+      setSizePreset(predefinedSizeOptions[0] || 'OTHERS');
+    }
+  }, [predefinedSizeOptions, sizePreset]);
 
   // Enforce automatic hiding of PLOT when RENT is selected
   const allowedPropertyTypes = useMemo<PropertyType[]>(() => {
@@ -221,12 +231,9 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
       return;
     }
 
-    const finalSize =
-      sizePreset === 'Custom Sq. Ft.'
-        ? `${customSqFt.trim()} Sq. Ft.`
-        : sizePreset;
-    if (!finalSize || finalSize === 'Sq. Ft.') {
-      setError('Please specify property size.');
+    const finalSize = sizePreset === 'OTHERS' ? customSize.trim() : sizePreset;
+    if (!finalSize || finalSize.length < 2) {
+      setError('Please enter a valid property size (at least 2 characters).');
       return;
     }
 
@@ -541,20 +548,21 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
                     onChange={(e) => setSizePreset(e.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm bg-white"
                   >
-                    {PRESET_SIZES.map((sz) => (
+                    {predefinedSizeOptions.map((sz) => (
                       <option key={sz} value={sz}>
                         {sz}
                       </option>
                     ))}
+                    <option value="OTHERS">OTHERS (Enter Custom / Out-Size Plot)</option>
                   </select>
-                  {sizePreset === 'Custom Sq. Ft.' && (
+                  {sizePreset === 'OTHERS' && (
                     <input
                       type="text"
                       required
-                      maxLength={25}
-                      value={customSqFt}
-                      onChange={(e) => setCustomSqFt(e.target.value)}
-                      placeholder="Enter area in Sq. Ft. (e.g. 2400)"
+                      maxLength={VALIDATION_LIMITS.sizeLabelMaxLength}
+                      value={customSize}
+                      onChange={(e) => setCustomSize(e.target.value)}
+                      placeholder="Enter out-size plot/property size (e.g. 6.5 Marla, 14 Marla, 2400 Sq. Ft.)"
                       className="mt-2 w-full px-3 py-2 rounded-xl border border-[#1F3B08]/20 text-sm"
                     />
                   )}

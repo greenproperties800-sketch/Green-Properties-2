@@ -54,9 +54,21 @@ export const VALIDATION_LIMITS = {
   rejectionReasonMaxLength: 500,
   maxPhotos: 5,
   maxBlocksPerList: 40,
+  maxSizesPerList: 40,
   leadMessageMaxLength: 600,
   adminNotesMaxLength: 1000,
 } as const;
+
+export const DEFAULT_PREDEFINED_SIZES: string[] = [
+  '3 Marla',
+  '3.5 Marla',
+  '5 Marla',
+  '7 Marla',
+  '8 Marla',
+  '10 Marla',
+  '1 Kanal',
+  '2 Kanal',
+];
 
 export interface UserProfile {
   uid: string;
@@ -82,6 +94,7 @@ export interface HousingSociety {
   helpline: string;
   developedBlocks: string[];
   underDevelopedBlocks: string[];
+  predefinedSizes?: string[];
   allowSellFlow: boolean;
   allowRentFlow: boolean;
   allowUnderDeveloped: boolean;

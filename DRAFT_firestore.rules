@@ -57,13 +57,13 @@ service cloud.firestore {
       return data.keys().hasAll([
         'id', 'name', 'city', 'description', 'isComingSoon', 'approvalAuthority',
         'nocNumber', 'transferOffice', 'helpline', 'developedBlocks', 'underDevelopedBlocks',
-        'allowSellFlow', 'allowRentFlow', 'allowUnderDeveloped', 'allowPlotNumber',
+        'predefinedSizes', 'allowSellFlow', 'allowRentFlow', 'allowUnderDeveloped', 'allowPlotNumber',
         'agentName', 'agentPhone', 'agentDesignation', 'liveCount', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'id', 'name', 'city', 'description', 'isComingSoon', 'approvalAuthority',
         'nocNumber', 'transferOffice', 'helpline', 'developedBlocks', 'underDevelopedBlocks',
-        'allowSellFlow', 'allowRentFlow', 'allowUnderDeveloped', 'allowPlotNumber',
+        'predefinedSizes', 'allowSellFlow', 'allowRentFlow', 'allowUnderDeveloped', 'allowPlotNumber',
         'agentName', 'agentPhone', 'agentDesignation', 'liveCount', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -82,6 +82,8 @@ service cloud.firestore {
       (data.developedBlocks.size() == 0 || data.developedBlocks[0] is string) &&
       data.underDevelopedBlocks is list && data.underDevelopedBlocks.size() <= 40 &&
       (data.underDevelopedBlocks.size() == 0 || data.underDevelopedBlocks[0] is string) &&
+      data.predefinedSizes is list && data.predefinedSizes.size() <= 40 &&
+      (data.predefinedSizes.size() == 0 || data.predefinedSizes[0] is string) &&
       data.allowSellFlow is bool &&
       data.allowRentFlow is bool &&
       data.allowUnderDeveloped is bool &&

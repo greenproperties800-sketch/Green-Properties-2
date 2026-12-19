@@ -43,6 +43,9 @@ const MainShell: React.FC = () => {
     profile,
     isAdminFirebase,
     isAdminAuthorized,
+    redirectAdminStatus,
+    redirectAuthError,
+    clearRedirectStatus,
     logout,
   } = useAuth();
 
@@ -107,6 +110,16 @@ const MainShell: React.FC = () => {
   useEffect(() => {
     void loadPublicData();
   }, [loadPublicData]);
+
+  // Complete navigation after signInWithRedirect returns
+  useEffect(() => {
+    if (redirectAdminStatus === 'authorized') {
+      setView('admin');
+      clearRedirectStatus();
+    } else if (redirectAdminStatus === 'denied') {
+      setAdminGateOpen(true);
+    }
+  }, [redirectAdminStatus, clearRedirectStatus]);
 
   // One-time guarded seed when verified Admin first connects to an empty Firestore database
   useEffect(() => {
@@ -344,6 +357,21 @@ const MainShell: React.FC = () => {
 
       {/* Main Content */}
       <main className="flex-1">
+        {redirectAuthError && !adminGateOpen && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700 flex items-center justify-between gap-3">
+              <span>{redirectAuthError}</span>
+              <button
+                type="button"
+                onClick={clearRedirectStatus}
+                aria-label="Dismiss auth error"
+                className="p-0.5 text-red-600 hover:text-red-900"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
         {view === 'help' ? (
           <HelpContactSection
             societies={societies}

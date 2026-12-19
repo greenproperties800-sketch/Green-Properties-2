@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import {useAuth} from '../contexts/AuthContext';
+import {formatAuthError, useAuth} from '../contexts/AuthContext';
 import {OFFICIAL_ADMIN_EMAIL, OFFICIAL_ADMIN_RESET_PHONE} from '../lib/firebase';
 import {isValidPkPhone, normalizePkPhone} from '../lib/formatters';
 import {UserRole} from '../types/realestate';
@@ -106,17 +106,20 @@ export const UserAuthModal: React.FC<{
     }
   };
 
-  const handleGoogle = async () => {
+  const handleGoogle = () => {
+    const authPromise = signInWithGoogle(role, 'user');
     setError('');
     setLoading(true);
-    try {
-      await signInWithGoogle(role);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
-    } finally {
-      setLoading(false);
-    }
+    authPromise
+      .then(({redirected}) => {
+        if (redirected) return;
+        setLoading(false);
+        onClose();
+      })
+      .catch((err) => {
+        setError(formatAuthError(err, 'Google Sign-In failed.'));
+        setLoading(false);
+      });
   };
 
   const handleFacebook = async () => {
@@ -523,7 +526,7 @@ export const AdminGateModal: React.FC<{
   onClose: () => void;
   onSuccess: () => void;
 }> = ({open, onClose, onSuccess}) => {
-  const {signInWithGoogle, setAdminBearerToken} = useAuth();
+  const {signInWithGoogle, setAdminBearerToken, redirectAuthError, clearRedirectStatus} = useAuth();
   const [mode, setMode] = useState<'google' | 'otp' | 'reset'>('google');
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
 
@@ -556,27 +559,40 @@ export const AdminGateModal: React.FC<{
       .catch(() => {});
   }, [open]);
 
+  useEffect(() => {
+    if (!open || !redirectAuthError) return;
+    setError(redirectAuthError);
+    setNotice('');
+    clearRedirectStatus();
+  }, [open, redirectAuthError, clearRedirectStatus]);
+
   if (!open) return null;
 
-  const handleGoogleAdmin = async () => {
+  const handleGoogleAdmin = () => {
+    const authPromise = signInWithGoogle('BUYER', 'admin');
     setError('');
     setNotice('');
     setLoading(true);
-    try {
-      const {isAdminEmail} = await signInWithGoogle('BUYER');
-      if (!isAdminEmail) {
-        setError(
-          `Access Denied: Admin Panel is strictly locked to ${OFFICIAL_ADMIN_EMAIL}. Please sign in with that official Google account.`
-        );
-        return;
-      }
-      onSuccess();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Admin sign-in failed.');
-    } finally {
-      setLoading(false);
-    }
+    authPromise
+      .then(({isAdminEmail, redirected}) => {
+        if (redirected) {
+          setNotice('Popup was blocked by your browser — redirecting to Google Sign-In...');
+          return;
+        }
+        setLoading(false);
+        if (!isAdminEmail) {
+          setError(
+            `Access Denied: Admin Panel is strictly locked to ${OFFICIAL_ADMIN_EMAIL}. Please sign in with that official Google account.`
+          );
+          return;
+        }
+        onSuccess();
+        onClose();
+      })
+      .catch((err) => {
+        setError(formatAuthError(err, 'Google Admin sign-in failed.'));
+        setLoading(false);
+      });
   };
 
   const handleBootstrapPassword = async (e: React.FormEvent) => {

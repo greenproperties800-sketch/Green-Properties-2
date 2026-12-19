@@ -1,8 +1,10 @@
-import React, {createContext, useCallback, useContext, useEffect, useState} from 'react';
+import React, {createContext, useCallback, useContext, useEffect, useRef, useState} from 'react';
 import {
   User,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
 } from 'firebase/auth';
 import {
@@ -23,6 +25,74 @@ import {
 } from '../lib/firebase';
 import {AuthProviderType, UserProfile, UserRole} from '../types/realestate';
 
+export type GoogleAuthIntent = 'user' | 'admin' | 'admin-link';
+export type RedirectAdminStatus = 'authorized' | 'denied' | null;
+
+const REDIRECT_ROLE_KEY = 'gp_auth_redirect_role';
+const REDIRECT_INTENT_KEY = 'gp_auth_redirect_intent';
+
+function getStoredRole(): Exclude<UserRole, 'ADMIN'> | null {
+  try {
+    const val = window.sessionStorage.getItem(REDIRECT_ROLE_KEY);
+    if (val === 'BUYER' || val === 'SELLER') return val;
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function getStoredIntent(): GoogleAuthIntent | null {
+  try {
+    const val = window.sessionStorage.getItem(REDIRECT_INTENT_KEY);
+    if (val === 'user' || val === 'admin' || val === 'admin-link') return val;
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveRedirectMeta(role: Exclude<UserRole, 'ADMIN'>, intent: GoogleAuthIntent) {
+  try {
+    window.sessionStorage.setItem(REDIRECT_ROLE_KEY, role);
+    window.sessionStorage.setItem(REDIRECT_INTENT_KEY, intent);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearRedirectMeta() {
+  try {
+    window.sessionStorage.removeItem(REDIRECT_ROLE_KEY);
+    window.sessionStorage.removeItem(REDIRECT_INTENT_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getAuthErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err) {
+    return String((err as {code: unknown}).code || '');
+  }
+  return '';
+}
+
+export function formatAuthError(err: unknown, fallback: string): string {
+  const code = getAuthErrorCode(err);
+  if (code === 'auth/popup-closed-by-user') {
+    return 'Sign-in popup was closed before completing login. Please try again.';
+  }
+  if (code === 'auth/cancelled-popup-request') {
+    return 'Another sign-in window is already open. Please finish or close it and try again.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'This domain is not yet authorized in Firebase Authentication → Settings → Authorized domains.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Popup was blocked by your browser. Redirecting to Google Sign-In...';
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
 interface AuthContextValue {
   authReady: boolean;
   firebaseUser: User | null;
@@ -31,7 +101,13 @@ interface AuthContextValue {
   isAdminFirebase: boolean;
   adminBearerToken: string | null;
   isAdminAuthorized: boolean;
-  signInWithGoogle: (preferredRole?: Exclude<UserRole, 'ADMIN'>) => Promise<{isAdminEmail: boolean}>;
+  redirectAdminStatus: RedirectAdminStatus;
+  redirectAuthError: string | null;
+  clearRedirectStatus: () => void;
+  signInWithGoogle: (
+    preferredRole?: Exclude<UserRole, 'ADMIN'>,
+    intent?: GoogleAuthIntent
+  ) => Promise<{isAdminEmail: boolean; redirected: boolean}>;
   signInWithFacebook: (preferredRole?: Exclude<UserRole, 'ADMIN'>) => Promise<void>;
   completePhoneSignIn: (
     phoneNumber: string,
@@ -51,7 +127,15 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [phoneSessionProfile, setPhoneSessionProfile] = useState<UserProfile | null>(null);
   const [adminBearerToken, setAdminBearerToken] = useState<string | null>(null);
-  const [pendingRole, setPendingRole] = useState<Exclude<UserRole, 'ADMIN'>>('BUYER');
+  const [redirectAdminStatus, setRedirectAdminStatus] = useState<RedirectAdminStatus>(null);
+  const [redirectAuthError, setRedirectAuthError] = useState<string | null>(null);
+
+  const pendingRoleRef = useRef<Exclude<UserRole, 'ADMIN'>>('BUYER');
+
+  const clearRedirectStatus = useCallback(() => {
+    setRedirectAdminStatus(null);
+    setRedirectAuthError(null);
+  }, []);
 
   const loadOrCreateProfile = useCallback(
     async (user: User, roleChoice: Exclude<UserRole, 'ADMIN'>) => {
@@ -98,34 +182,102 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
     []
   );
 
+  // Process any pending signInWithRedirect result on initial page load
+  useEffect(() => {
+    let active = true;
+    const savedRole = getStoredRole();
+    const savedIntent = getStoredIntent();
+    if (savedRole) {
+      pendingRoleRef.current = savedRole;
+    }
+
+    getRedirectResult(auth)
+      .then(async (result) => {
+        if (!active || !result?.user) return;
+        const roleToUse = savedRole || pendingRoleRef.current;
+        const isOfficialAdmin =
+          result.user.email?.toLowerCase() === OFFICIAL_ADMIN_EMAIL &&
+          result.user.emailVerified === true;
+
+        setPhoneSessionProfile(null);
+        await loadOrCreateProfile(result.user, roleToUse);
+
+        if (savedIntent === 'admin' || savedIntent === 'admin-link') {
+          if (isOfficialAdmin) {
+            setRedirectAdminStatus('authorized');
+            setRedirectAuthError(null);
+          } else {
+            setRedirectAdminStatus('denied');
+            setRedirectAuthError(
+              `Access Denied: Admin Panel is strictly locked to ${OFFICIAL_ADMIN_EMAIL}. Please sign in with that official Google account.`
+            );
+          }
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        setRedirectAuthError(formatAuthError(err, 'Google Sign-In redirect failed.'));
+      })
+      .finally(() => {
+        clearRedirectMeta();
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [loadOrCreateProfile]);
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       if (user) {
+        const storedRole = getStoredRole();
+        const roleToUse = storedRole || pendingRoleRef.current;
         setPhoneSessionProfile(null);
-        void loadOrCreateProfile(user, pendingRole).finally(() => setAuthReady(true));
+        void loadOrCreateProfile(user, roleToUse).finally(() => setAuthReady(true));
       } else {
         setProfile(null);
         setAuthReady(true);
       }
     });
     return unsubscribe;
-  }, [loadOrCreateProfile, pendingRole]);
+  }, [loadOrCreateProfile]);
 
-  const signInWithGoogle = async (preferredRole: Exclude<UserRole, 'ADMIN'> = 'BUYER') => {
-    setPendingRole(preferredRole);
-    const result = await signInWithPopup(auth, googleProvider);
-    const isOfficialAdmin =
-      result.user.email?.toLowerCase() === OFFICIAL_ADMIN_EMAIL &&
-      result.user.emailVerified === true;
-    await loadOrCreateProfile(result.user, preferredRole);
-    return {isAdminEmail: isOfficialAdmin};
+  // Call signInWithPopup synchronously with zero await calls before it;
+  // fall back to signInWithRedirect only if the browser blocks the popup.
+  const signInWithGoogle = (
+    preferredRole: Exclude<UserRole, 'ADMIN'> = 'BUYER',
+    intent: GoogleAuthIntent = 'user'
+  ): Promise<{isAdminEmail: boolean; redirected: boolean}> => {
+    pendingRoleRef.current = preferredRole;
+    saveRedirectMeta(preferredRole, intent);
+
+    return signInWithPopup(auth, googleProvider)
+      .then(async (result) => {
+        clearRedirectMeta();
+        const isOfficialAdmin =
+          result.user.email?.toLowerCase() === OFFICIAL_ADMIN_EMAIL &&
+          result.user.emailVerified === true;
+        await loadOrCreateProfile(result.user, preferredRole);
+        return {isAdminEmail: isOfficialAdmin, redirected: false};
+      })
+      .catch(async (err) => {
+        if (getAuthErrorCode(err) === 'auth/popup-blocked') {
+          await signInWithRedirect(auth, googleProvider);
+          return {isAdminEmail: false, redirected: true};
+        }
+        clearRedirectMeta();
+        throw err;
+      });
   };
 
-  const signInWithFacebook = async (preferredRole: Exclude<UserRole, 'ADMIN'> = 'BUYER') => {
-    setPendingRole(preferredRole);
-    const result = await signInWithPopup(auth, facebookProvider);
-    await loadOrCreateProfile(result.user, preferredRole);
+  const signInWithFacebook = (
+    preferredRole: Exclude<UserRole, 'ADMIN'> = 'BUYER'
+  ): Promise<void> => {
+    pendingRoleRef.current = preferredRole;
+    return signInWithPopup(auth, facebookProvider).then(async (result) => {
+      await loadOrCreateProfile(result.user, preferredRole);
+    });
   };
 
   const completePhoneSignIn = (
@@ -172,6 +324,8 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
   };
 
   const logout = async () => {
+    clearRedirectMeta();
+    clearRedirectStatus();
     setPhoneSessionProfile(null);
     setAdminBearerToken(null);
     if (firebaseUser) {
@@ -204,6 +358,9 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
         isAdminFirebase,
         adminBearerToken,
         isAdminAuthorized,
+        redirectAdminStatus,
+        redirectAuthError,
+        clearRedirectStatus,
         signInWithGoogle,
         signInWithFacebook,
         completePhoneSignIn,

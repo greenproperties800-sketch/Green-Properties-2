@@ -18,6 +18,7 @@ import {OperationType, db, handleFirestoreError} from '../lib/firebase';
 import {clampStr} from '../lib/formatters';
 import {
   BuyerLead,
+  DEFAULT_PREDEFINED_SIZES,
   HousingSociety,
   LeadStatus,
   ListingSellerContact,
@@ -32,7 +33,15 @@ export async function fetchPublicSocieties(): Promise<HousingSociety[]> {
   try {
     const q = query(collection(db, path), orderBy('name', 'asc'), limit(50));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as HousingSociety);
+    return snap.docs.map((d) => {
+      const data = d.data() as HousingSociety;
+      return {
+        ...data,
+        predefinedSizes: Array.isArray(data.predefinedSizes)
+          ? data.predefinedSizes
+          : DEFAULT_PREDEFINED_SIZES,
+      };
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -178,6 +187,10 @@ export async function adminSaveSociety(
     helpline: clampStr(society.helpline, VALIDATION_LIMITS.helplineMaxLength),
     developedBlocks: society.developedBlocks.slice(0, VALIDATION_LIMITS.maxBlocksPerList),
     underDevelopedBlocks: society.underDevelopedBlocks.slice(0, VALIDATION_LIMITS.maxBlocksPerList),
+    predefinedSizes: (society.predefinedSizes || DEFAULT_PREDEFINED_SIZES)
+      .map((s) => clampStr(s, VALIDATION_LIMITS.sizeLabelMaxLength))
+      .filter((s) => s.length >= 2 && s.toUpperCase() !== 'OTHERS')
+      .slice(0, VALIDATION_LIMITS.maxSizesPerList),
     agentName: clampStr(society.agentName, VALIDATION_LIMITS.agentNameMaxLength),
     agentPhone: clampStr(society.agentPhone, VALIDATION_LIMITS.agentPhoneMaxLength),
     agentDesignation: clampStr(society.agentDesignation, VALIDATION_LIMITS.agentDesignationMaxLength),

@@ -94,6 +94,9 @@
         "underDevelopedBlocks": {
           "type": "array"
         },
+        "predefinedSizes": {
+          "type": "array"
+        },
         "allowSellFlow": {
           "type": "boolean"
         },
@@ -145,6 +148,7 @@
         "helpline",
         "developedBlocks",
         "underDevelopedBlocks",
+        "predefinedSizes",
         "allowSellFlow",
         "allowRentFlow",
         "allowUnderDeveloped",
