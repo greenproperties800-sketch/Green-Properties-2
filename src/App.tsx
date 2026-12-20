@@ -4,6 +4,7 @@ import {
   LogOut,
   PlusCircle,
   ShieldCheck,
+  UserCog,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -16,6 +17,7 @@ import {
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {EscrowInterestModal} from './components/EscrowInterestModal';
 import {HelpContactSection} from './components/HelpContactSection';
+import {ManagerDashboard} from './components/ManagerDashboard';
 import {MarketplaceFeed} from './components/MarketplaceFeed';
 import {OfflineBanner, PWAInstallButton} from './components/PWAInstallButton';
 import {SellPropertyModal} from './components/SellPropertyModal';
@@ -34,7 +36,35 @@ import {BuyerLead, HousingSociety, PropertyListing} from './types/realestate';
 
 const EMBLEM_SRC = '/assets/aistudio/logo_be58a49a.jpg';
 
-type MainView = 'marketplace' | 'help' | 'admin';
+type MainView = 'marketplace' | 'help' | 'admin' | 'manager';
+
+async function fetchPublicSnapshotOverlay(): Promise<{
+  updatedSocieties: HousingSociety[];
+  updatedListings: PropertyListing[];
+  deletedListingIds: string[];
+}> {
+  try {
+    const res = await fetch('/api/marketplace/snapshot');
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) {
+      return {updatedSocieties: [], updatedListings: [], deletedListingIds: []};
+    }
+    const data = (await res.json()) as Record<string, unknown>;
+    return {
+      updatedSocieties: Array.isArray(data.updatedSocieties)
+        ? (data.updatedSocieties as HousingSociety[])
+        : [],
+      updatedListings: Array.isArray(data.updatedListings)
+        ? (data.updatedListings as PropertyListing[])
+        : [],
+      deletedListingIds: Array.isArray(data.deletedListingIds)
+        ? (data.deletedListingIds as string[])
+        : [],
+    };
+  } catch {
+    return {updatedSocieties: [], updatedListings: [], deletedListingIds: []};
+  }
+}
 
 const MainShell: React.FC = () => {
   const {
@@ -43,7 +73,7 @@ const MainShell: React.FC = () => {
     profile,
     isAdminFirebase,
     isAdminAuthorized,
-    redirectAdminStatus,
+    isManagerAuthorized,
     redirectAuthError,
     clearRedirectStatus,
     logout,
@@ -62,6 +92,7 @@ const MainShell: React.FC = () => {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialRole, setAuthInitialRole] = useState<'BUYER' | 'SELLER'>('BUYER');
   const [adminGateOpen, setAdminGateOpen] = useState(false);
+  const [adminGatePortal, setAdminGatePortal] = useState<'master' | 'manager'>('master');
   const [sellModalOpen, setSellModalOpen] = useState(false);
   const [interestedListing, setInterestedListing] = useState<PropertyListing | null>(null);
   const [myActivityOpen, setMyActivityOpen] = useState(false);
@@ -73,31 +104,64 @@ const MainShell: React.FC = () => {
   const loadPublicData = useCallback(async () => {
     setLoadingData(true);
     try {
-      const [dbSocieties, dbListings] = await Promise.all([
+      const [dbSocieties, dbListings, snapshot] = await Promise.all([
         fetchPublicSocieties(),
         fetchApprovedListings(),
+        fetchPublicSnapshotOverlay(),
       ]);
 
       const alreadyInitialized =
         typeof window !== 'undefined' &&
         window.localStorage.getItem('gp_db_initialized') === '1';
 
+      let baseSocieties: HousingSociety[];
+      let baseListings: PropertyListing[];
+
       if (dbSocieties.length > 0) {
         if (typeof window !== 'undefined') {
           window.localStorage.setItem('gp_db_initialized', '1');
         }
         setUsingSeedFallback(false);
-        setSocieties(dbSocieties);
-        setListings(dbListings);
+        baseSocieties = dbSocieties;
+        baseListings = dbListings;
       } else if (alreadyInitialized) {
         setUsingSeedFallback(false);
-        setSocieties([]);
-        setListings(dbListings);
+        baseSocieties = [];
+        baseListings = dbListings;
       } else {
         setUsingSeedFallback(true);
-        setSocieties(SEED_SOCIETIES);
-        setListings(SEED_LISTINGS);
+        baseSocieties = SEED_SOCIETIES;
+        baseListings = SEED_LISTINGS;
       }
+
+      // Overlay live updates applied by verified Society Managers
+      if (
+        snapshot.updatedSocieties.length > 0 ||
+        snapshot.updatedListings.length > 0 ||
+        snapshot.deletedListingIds.length > 0
+      ) {
+        const socMap = new Map(baseSocieties.map((s) => [s.id, s]));
+        for (const us of snapshot.updatedSocieties) {
+          socMap.set(us.id, us);
+        }
+        baseSocieties = Array.from(socMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+
+        const deletedSet = new Set(snapshot.deletedListingIds);
+        const listMap = new Map(
+          baseListings.filter((l) => !deletedSet.has(l.id)).map((l) => [l.id, l])
+        );
+        for (const ul of snapshot.updatedListings) {
+          if (ul.isApproved && !deletedSet.has(ul.id)) {
+            listMap.set(ul.id, ul);
+          } else {
+            listMap.delete(ul.id);
+          }
+        }
+        baseListings = Array.from(listMap.values());
+      }
+
+      setSocieties(baseSocieties);
+      setListings(baseListings);
     } catch {
       setUsingSeedFallback(true);
       setSocieties(SEED_SOCIETIES);
@@ -110,16 +174,6 @@ const MainShell: React.FC = () => {
   useEffect(() => {
     void loadPublicData();
   }, [loadPublicData]);
-
-  // Complete navigation after signInWithRedirect returns
-  useEffect(() => {
-    if (redirectAdminStatus === 'authorized') {
-      setView('admin');
-      clearRedirectStatus();
-    } else if (redirectAdminStatus === 'denied') {
-      setAdminGateOpen(true);
-    }
-  }, [redirectAdminStatus, clearRedirectStatus]);
 
   // One-time guarded seed when verified Admin first connects to an empty Firestore database
   useEffect(() => {
@@ -185,6 +239,16 @@ const MainShell: React.FC = () => {
     if (isAdminAuthorized) {
       setView('admin');
     } else {
+      setAdminGatePortal('master');
+      setAdminGateOpen(true);
+    }
+  };
+
+  const handleOpenManager = () => {
+    if (isManagerAuthorized) {
+      setView('manager');
+    } else {
+      setAdminGatePortal('manager');
       setAdminGateOpen(true);
     }
   };
@@ -197,6 +261,19 @@ const MainShell: React.FC = () => {
           societies={usingSeedFallback ? [] : societies}
           usingSeedFallback={usingSeedFallback}
           onCloseAdmin={() => setView('marketplace')}
+          onRefreshPublic={loadPublicData}
+        />
+      </>
+    );
+  }
+
+  if (view === 'manager' && isManagerAuthorized) {
+    return (
+      <>
+        <OfflineBanner />
+        <ManagerDashboard
+          fallbackSocieties={societies}
+          onCloseManager={() => setView('marketplace')}
           onRefreshPublic={loadPublicData}
         />
       </>
@@ -311,6 +388,15 @@ const MainShell: React.FC = () => {
 
             <button
               type="button"
+              onClick={handleOpenManager}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <UserCog className="w-3.5 h-3.5 text-[#6BB11E]" />
+              Manager Portal
+            </button>
+
+            <button
+              type="button"
               onClick={handleOpenAdmin}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F3A1A] border border-[#6BB11E]/50 hover:border-[#6BB11E] text-white text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
             >
@@ -342,6 +428,13 @@ const MainShell: React.FC = () => {
             className={view === 'help' ? 'text-[#6BB11E]' : 'text-white/80'}
           >
             Help & Contact
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenManager}
+            className="text-white/90"
+          >
+            Manager
           </button>
           {firebaseUser && (
             <button
@@ -462,6 +555,8 @@ const MainShell: React.FC = () => {
         open={adminGateOpen}
         onClose={() => setAdminGateOpen(false)}
         onSuccess={() => setView('admin')}
+        onManagerSuccess={() => setView('manager')}
+        initialPortal={adminGatePortal}
       />
 
       <SellPropertyModal

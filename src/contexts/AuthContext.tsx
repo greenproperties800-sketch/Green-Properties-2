@@ -23,7 +23,7 @@ import {
   googleProvider,
   handleFirestoreError,
 } from '../lib/firebase';
-import {AuthProviderType, UserProfile, UserRole} from '../types/realestate';
+import {AuthProviderType, SocietyManager, UserProfile, UserRole} from '../types/realestate';
 
 export type GoogleAuthIntent = 'user' | 'admin' | 'admin-link';
 export type RedirectAdminStatus = 'authorized' | 'denied' | null;
@@ -101,6 +101,9 @@ interface AuthContextValue {
   isAdminFirebase: boolean;
   adminBearerToken: string | null;
   isAdminAuthorized: boolean;
+  managerBearerToken: string | null;
+  activeManager: SocietyManager | null;
+  isManagerAuthorized: boolean;
   redirectAdminStatus: RedirectAdminStatus;
   redirectAuthError: string | null;
   clearRedirectStatus: () => void;
@@ -116,6 +119,9 @@ interface AuthContextValue {
   ) => void;
   completeMandatoryPhoneVerification: (phoneNumber: string) => Promise<void>;
   setAdminBearerToken: (token: string | null) => void;
+  setManagerSession: (token: string | null, manager: SocietyManager | null) => void;
+  clearAdminSession: () => void;
+  clearManagerSession: () => void;
   logout: () => Promise<void>;
 }
 
@@ -127,6 +133,8 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [phoneSessionProfile, setPhoneSessionProfile] = useState<UserProfile | null>(null);
   const [adminBearerToken, setAdminBearerToken] = useState<string | null>(null);
+  const [managerBearerToken, setManagerBearerToken] = useState<string | null>(null);
+  const [activeManager, setActiveManager] = useState<SocietyManager | null>(null);
   const [redirectAdminStatus, setRedirectAdminStatus] = useState<RedirectAdminStatus>(null);
   const [redirectAuthError, setRedirectAuthError] = useState<string | null>(null);
 
@@ -323,11 +331,27 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
     }
   };
 
+  const setManagerSession = useCallback((token: string | null, manager: SocietyManager | null) => {
+    setManagerBearerToken(token);
+    setActiveManager(manager);
+  }, []);
+
+  const clearAdminSession = useCallback(() => {
+    setAdminBearerToken(null);
+  }, []);
+
+  const clearManagerSession = useCallback(() => {
+    setManagerBearerToken(null);
+    setActiveManager(null);
+  }, []);
+
   const logout = async () => {
     clearRedirectMeta();
     clearRedirectStatus();
     setPhoneSessionProfile(null);
     setAdminBearerToken(null);
+    setManagerBearerToken(null);
+    setActiveManager(null);
     if (firebaseUser) {
       await signOut(auth);
     }
@@ -339,7 +363,9 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
     Boolean(firebaseUser) &&
     firebaseUser?.email?.toLowerCase() === OFFICIAL_ADMIN_EMAIL &&
     firebaseUser?.emailVerified === true;
-  const isAdminAuthorized = isAdminFirebase || Boolean(adminBearerToken);
+  // Strictly require server-verified SMS OTP token from +923008006322 to access Master Admin Panel
+  const isAdminAuthorized = Boolean(adminBearerToken);
+  const isManagerAuthorized = Boolean(managerBearerToken && activeManager);
 
   const needsPhoneCapture = Boolean(
     firebaseUser &&
@@ -358,6 +384,9 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
         isAdminFirebase,
         adminBearerToken,
         isAdminAuthorized,
+        managerBearerToken,
+        activeManager,
+        isManagerAuthorized,
         redirectAdminStatus,
         redirectAuthError,
         clearRedirectStatus,
@@ -366,6 +395,9 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
         completePhoneSignIn,
         completeMandatoryPhoneVerification,
         setAdminBearerToken,
+        setManagerSession,
+        clearAdminSession,
+        clearManagerSession,
         logout,
       }}
     >

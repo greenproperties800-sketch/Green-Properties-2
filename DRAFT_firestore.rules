@@ -196,6 +196,26 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidManager(data) {
+      return data.keys().hasAll([
+        'id', 'societyId', 'societyName', 'fullName', 'phoneNumber',
+        'isActive', 'credentialsSet', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'societyId', 'societyName', 'fullName', 'phoneNumber',
+        'isActive', 'credentialsSet', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.societyId) &&
+      data.societyName is string && data.societyName.size() >= 2 && data.societyName.size() <= 120 &&
+      data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+      data.phoneNumber is string && data.phoneNumber.size() >= 10 && data.phoneNumber.size() <= 20 &&
+      data.isActive is bool &&
+      data.credentialsSet is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. User Profiles (PII Isolated: owner or Admin only)
@@ -350,6 +370,25 @@ service cloud.firestore {
         incoming().uid == uid &&
         incoming().createdAt == request.time;
       allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 7. Housing Society Managers Registry (PII isolated, zero-knowledge, Admin-only)
+    match /managers/{managerId} {
+      allow get: if isValidId(managerId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(managerId) && isAdmin() &&
+        isValidManager(incoming()) &&
+        incoming().id == managerId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/societies/$(incoming().societyId));
+      allow update: if isValidId(managerId) && isAdmin() &&
+        isValidManager(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/societies/$(incoming().societyId));
+      allow delete: if isValidId(managerId) && isAdmin();
     }
   }
 }

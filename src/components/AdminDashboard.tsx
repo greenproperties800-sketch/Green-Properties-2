@@ -9,14 +9,17 @@ import {
   Eye,
   ImagePlus,
   LayoutDashboard,
+  Lock,
   MapPin,
   Phone,
   Play,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  UserCog,
   Users,
   X,
   XCircle,
@@ -37,13 +40,16 @@ import {
 } from '../lib/formatters';
 import {
   adminDeleteListing,
+  adminDeleteManager,
   adminDeleteSociety,
   adminModerateListing,
   adminSaveListing,
+  adminSaveManager,
   adminSaveSociety,
   adminUpdateLeadStatus,
   fetchAdminAllListings,
   fetchAdminLeads,
+  fetchAdminManagers,
   fetchAdminSellerContacts,
   seedInitialMarketplaceData,
 } from '../services/marketplaceService';
@@ -61,11 +67,18 @@ import {
   PropertyListing,
   PropertyType,
   RejectionTag,
+  SocietyManager,
   VALIDATION_LIMITS,
 } from '../types/realestate';
 
-type AdminTab = 'overview' | 'audits' | 'inventory' | 'societies' | 'leads';
+type AdminTab = 'overview' | 'audits' | 'inventory' | 'societies' | 'managers' | 'leads';
 type AuditFilterTab = 'PENDING' | 'DISAPPROVED' | 'APPROVED' | 'ALL';
+
+async function parseApiJson(res: Response): Promise<Record<string, unknown> | null> {
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) return null;
+  return (await res.json()) as Record<string, unknown>;
+}
 
 const COMMON_PAKISTAN_SIZES = [
   '3 Marla',
@@ -122,14 +135,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onCloseAdmin,
   onRefreshPublic,
 }) => {
-  const {firebaseUser, isAdminFirebase, signInWithGoogle} = useAuth();
+  const {firebaseUser, isAdminFirebase, adminBearerToken, clearAdminSession, signInWithGoogle} = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [listings, setListings] = useState<PropertyListing[]>([]);
   const [sellerContacts, setSellerContacts] = useState<Record<string, ListingSellerContact>>({});
   const [leads, setLeads] = useState<BuyerLead[]>([]);
+  const [managers, setManagers] = useState<SocietyManager[]>([]);
   const [loading, setLoading] = useState(false);
   const [bannerMsg, setBannerMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+
+  // Pending manager workspace sync state
+  const [pendingSyncSocieties, setPendingSyncSocieties] = useState<HousingSociety[]>([]);
+  const [pendingSyncListings, setPendingSyncListings] = useState<PropertyListing[]>([]);
+  const [pendingDeletedIds, setPendingDeletedIds] = useState<string[]>([]);
+  const [syncingPending, setSyncingPending] = useState(false);
+
+  // Manager management form & modal state
+  const [newMgrName, setNewMgrName] = useState('');
+  const [newMgrPhone, setNewMgrPhone] = useState('');
+  const [newMgrSocietyId, setNewMgrSocietyId] = useState('');
+  const [savingMgr, setSavingMgr] = useState(false);
+  const [deleteMgrTarget, setDeleteMgrTarget] = useState<SocietyManager | null>(null);
+  const [deletingMgr, setDeletingMgr] = useState(false);
+  const [revokingSessions, setRevokingSessions] = useState(false);
 
   // Audits state
   const [auditFilter, setAuditFilter] = useState<AuditFilterTab>('PENDING');
@@ -158,29 +187,105 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [leadStageFilter, setLeadStageFilter] = useState<'ALL' | LeadStatus>('ALL');
   const [leadNotesDraft, setLeadNotesDraft] = useState<Record<string, string>>({});
 
+  const syncServerWorkspace = useCallback(
+    async (currentListings: PropertyListing[], firestoreManagers: SocietyManager[] | null) => {
+      if (!adminBearerToken) return;
+      const headers = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminBearerToken}`,
+      };
+      try {
+        await fetch('/api/admin/marketplace/seed-snapshot', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({societies, listings: currentListings}),
+        });
+
+        if (firestoreManagers && firestoreManagers.length > 0) {
+          const syncRes = await fetch('/api/admin/managers/sync', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({managers: firestoreManagers}),
+          });
+          if (syncRes.status === 401) {
+            clearAdminSession();
+            return;
+          }
+          const syncData = await parseApiJson(syncRes);
+          if (syncRes.ok && Array.isArray(syncData?.managers)) {
+            setManagers(syncData.managers as SocietyManager[]);
+          }
+        } else {
+          const mgrRes = await fetch('/api/admin/managers', {headers});
+          if (mgrRes.status === 401) {
+            clearAdminSession();
+            return;
+          }
+          const mgrData = await parseApiJson(mgrRes);
+          if (mgrRes.ok && Array.isArray(mgrData?.managers)) {
+            setManagers(mgrData.managers as SocietyManager[]);
+          }
+        }
+
+        const pendingRes = await fetch('/api/admin/marketplace/pending-sync', {headers});
+        const pendingData = await parseApiJson(pendingRes);
+        if (pendingRes.ok && pendingData) {
+          setPendingSyncSocieties(
+            Array.isArray(pendingData.societies) ? (pendingData.societies as HousingSociety[]) : []
+          );
+          setPendingSyncListings(
+            Array.isArray(pendingData.listings) ? (pendingData.listings as PropertyListing[]) : []
+          );
+          setPendingDeletedIds(
+            Array.isArray(pendingData.deletedListingIds)
+              ? (pendingData.deletedListingIds as string[])
+              : []
+          );
+        }
+      } catch {
+        // Ignore in static-only environments
+      }
+    },
+    [adminBearerToken, societies, clearAdminSession]
+  );
+
   const loadAdminData = useCallback(async () => {
-    if (!isAdminFirebase) return;
     setLoading(true);
     setErrorMsg('');
     try {
-      const [allListings, contacts, allLeads] = await Promise.all([
-        fetchAdminAllListings(),
-        fetchAdminSellerContacts(),
-        fetchAdminLeads(),
-      ]);
-      setListings(allListings);
-      setSellerContacts(contacts);
-      setLeads(allLeads);
+      if (isAdminFirebase) {
+        const [allListings, contacts, allLeads, dbManagers] = await Promise.all([
+          fetchAdminAllListings(),
+          fetchAdminSellerContacts(),
+          fetchAdminLeads(),
+          fetchAdminManagers().catch(() => [] as SocietyManager[]),
+        ]);
+        setListings(allListings);
+        setSellerContacts(contacts);
+        setLeads(allLeads);
+        if (dbManagers.length > 0) {
+          setManagers(dbManagers);
+        }
+        await syncServerWorkspace(allListings, dbManagers);
+      } else {
+        await syncServerWorkspace([], null);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load Admin Hub data.');
     } finally {
       setLoading(false);
     }
-  }, [isAdminFirebase]);
+  }, [isAdminFirebase, syncServerWorkspace]);
 
   useEffect(() => {
     void loadAdminData();
   }, [loadAdminData]);
+
+  useEffect(() => {
+    if (!newMgrSocietyId && societies.length > 0) {
+      setNewMgrSocietyId(societies[0].id);
+    }
+  }, [societies, newMgrSocietyId]);
 
   const counts = useMemo(() => {
     const pending = listings.filter((l) => l.status === 'PENDING').length;
@@ -192,8 +297,190 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       disapproved,
       leads: leads.length,
       societies: societies.length,
+      managers: managers.length,
     };
-  }, [listings, leads, societies]);
+  }, [listings, leads, societies, managers]);
+
+  const pendingSyncCount =
+    pendingSyncSocieties.length + pendingSyncListings.length + pendingDeletedIds.length;
+
+  const handleSyncPendingToFirestore = async () => {
+    if (!isAdminFirebase || !adminBearerToken) return;
+    setSyncingPending(true);
+    setErrorMsg('');
+    try {
+      for (const soc of pendingSyncSocieties) {
+        await adminSaveSociety(soc, false);
+      }
+      for (const lst of pendingSyncListings) {
+        const exists = listings.some((item) => item.id === lst.id);
+        await adminSaveListing(lst, !exists);
+      }
+      for (const delId of pendingDeletedIds) {
+        await adminDeleteListing(delId).catch(() => {});
+      }
+      await fetch('/api/admin/marketplace/mark-synced', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminBearerToken}`,
+        },
+        body: JSON.stringify({
+          societyIds: pendingSyncSocieties.map((s) => s.id),
+          listingIds: pendingSyncListings.map((l) => l.id),
+        }),
+      });
+      setPendingSyncSocieties([]);
+      setPendingSyncListings([]);
+      setPendingDeletedIds([]);
+      setBannerMsg('All society manager updates have been synced to Cloud Firestore.');
+      await Promise.all([loadAdminData(), onRefreshPublic()]);
+    } catch (err) {
+      setErrorMsg(formatAppError(err, 'Failed to sync manager updates to Firestore.'));
+    } finally {
+      setSyncingPending(false);
+    }
+  };
+
+  const handleAddManager = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    const normalized = normalizePkPhone(newMgrPhone);
+    if (!normalized) {
+      setErrorMsg('Enter a valid Pakistani mobile number (+923XXXXXXXXX or 03XXXXXXXXX).');
+      return;
+    }
+    const targetSoc = societies.find((s) => s.id === newMgrSocietyId);
+    if (!targetSoc) {
+      setErrorMsg('Select a housing society to assign to this manager.');
+      return;
+    }
+    if (newMgrName.trim().length < 2) {
+      setErrorMsg('Manager full name must be at least 2 characters.');
+      return;
+    }
+    setSavingMgr(true);
+    try {
+      const res = await fetch('/api/admin/managers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminBearerToken || ''}`,
+        },
+        body: JSON.stringify({
+          fullName: newMgrName.trim(),
+          phoneNumber: normalized,
+          societyId: targetSoc.id,
+          societyName: targetSoc.name,
+        }),
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok || !data?.manager) {
+        throw new Error(String(data?.error || 'Could not register manager.'));
+      }
+      const created = data.manager as SocietyManager;
+      if (isAdminFirebase) {
+        await adminSaveManager(created, true).catch(() => {});
+      }
+      setManagers((prev) => [...prev, created].sort((a, b) => a.fullName.localeCompare(b.fullName)));
+      setNewMgrName('');
+      setNewMgrPhone('');
+      setBannerMsg(
+        `Registered ${created.fullName} (${created.phoneNumber}) for ${created.societyName}. They can now create their own private login via SMS OTP.`
+      );
+    } catch (err) {
+      setErrorMsg(formatAppError(err, 'Failed to add manager.'));
+    } finally {
+      setSavingMgr(false);
+    }
+  };
+
+  const handleUpdateManager = async (
+    mgr: SocietyManager,
+    patch: Partial<Pick<SocietyManager, 'isActive' | 'societyId' | 'societyName'>>
+  ) => {
+    setErrorMsg('');
+    try {
+      const res = await fetch(`/api/admin/managers/${encodeURIComponent(mgr.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminBearerToken || ''}`,
+        },
+        body: JSON.stringify(patch),
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok || !data?.manager) {
+        throw new Error(String(data?.error || 'Could not update manager.'));
+      }
+      const updated = data.manager as SocietyManager;
+      if (isAdminFirebase) {
+        await adminSaveManager(updated, false).catch(() => {});
+      }
+      setManagers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+      setBannerMsg(
+        patch.isActive === false
+          ? `Disabled ${updated.fullName} and immediately revoked active sessions.`
+          : patch.isActive === true
+          ? `Re-enabled ${updated.fullName}.`
+          : `Reassigned ${updated.fullName} to ${updated.societyName} (old session invalidated).`
+      );
+    } catch (err) {
+      setErrorMsg(formatAppError(err, 'Failed to update manager.'));
+    }
+  };
+
+  const handleConfirmDeleteManager = async () => {
+    if (!deleteMgrTarget) return;
+    setDeletingMgr(true);
+    setErrorMsg('');
+    try {
+      const res = await fetch(`/api/admin/managers/${encodeURIComponent(deleteMgrTarget.id)}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${adminBearerToken || ''}`,
+        },
+      });
+      if (!res.ok && res.status !== 404) {
+        const data = await parseApiJson(res);
+        throw new Error(String(data?.error || 'Failed to remove manager.'));
+      }
+      if (isAdminFirebase) {
+        await adminDeleteManager(deleteMgrTarget.id).catch(() => {});
+      }
+      setManagers((prev) => prev.filter((m) => m.id !== deleteMgrTarget.id));
+      setBannerMsg(`Removed manager ${deleteMgrTarget.fullName} and revoked all access.`);
+      setDeleteMgrTarget(null);
+    } catch (err) {
+      setErrorMsg(formatAppError(err, 'Failed to remove manager.'));
+    } finally {
+      setDeletingMgr(false);
+    }
+  };
+
+  const handleRevokeAllManagerSessions = async () => {
+    setRevokingSessions(true);
+    setErrorMsg('');
+    try {
+      const res = await fetch('/api/admin/managers/revoke-sessions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminBearerToken || ''}`,
+        },
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok) {
+        throw new Error(String(data?.error || 'Could not revoke manager sessions.'));
+      }
+      setBannerMsg(
+        `Force-logged out all active society manager sessions (${Number(data?.revokedCount || 0)} managers).`
+      );
+    } catch (err) {
+      setErrorMsg(formatAppError(err, 'Failed to revoke manager sessions.'));
+    } finally {
+      setRevokingSessions(false);
+    }
+  };
 
   const handleLinkGoogleAdmin = (): Promise<void> => {
     const authPromise = signInWithGoogle('BUYER', 'admin-link');
@@ -409,6 +696,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {id: 'audits', label: `Audit Queue (${counts.pending})`, icon: ClipboardCheck},
               {id: 'inventory', label: `Inventory (${listings.length})`, icon: Building2},
               {id: 'societies', label: `Societies (${societies.length})`, icon: ShieldCheck},
+              {id: 'managers', label: `Managers (${managers.length})`, icon: UserCog},
               {id: 'leads', label: `Escrow Leads (${leads.length})`, icon: Users},
             ] as const
           ).map((t) => {
@@ -453,6 +741,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
+        {pendingSyncCount > 0 && (
+          <div className="p-4 rounded-2xl bg-[#6BB11E]/15 border border-[#6BB11E]/40 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-[#1F3B08]">
+              <RefreshCw className="w-4 h-4 shrink-0 mt-0.5 text-[#1F3B08]" />
+              <div>
+                <strong>{pendingSyncCount} Live Manager Update(s) Pending Permanent Sync:</strong> Society managers applied updates to live workspace ({pendingSyncSocieties.length} societies, {pendingSyncListings.length} listings, {pendingDeletedIds.length} removals).
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!isAdminFirebase || syncingPending}
+              onClick={() => void handleSyncPendingToFirestore()}
+              className="px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+            >
+              {syncingPending ? 'Syncing...' : 'Sync Manager Changes to Firestore'}
+            </button>
+          </div>
+        )}
+
         {bannerMsg && (
           <div className="p-3.5 rounded-xl bg-[#6BB11E]/15 border border-[#6BB11E]/35 text-xs font-semibold text-[#1F3B08] flex items-center justify-between gap-2">
             <span>{bannerMsg}</span>
@@ -474,13 +781,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* 1. OVERVIEW & KPIs */}
         {activeTab === 'overview' && (
           <div className="space-y-5">
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-3.5">
               {[
                 {label: 'Pending Audits', val: counts.pending, tab: 'audits' as AdminTab},
                 {label: 'Approved Live', val: counts.approved, tab: 'inventory' as AdminTab},
                 {label: 'Disapproved Posts', val: counts.disapproved, tab: 'audits' as AdminTab},
                 {label: 'Escrow Buyer Leads', val: counts.leads, tab: 'leads' as AdminTab},
                 {label: 'Housing Societies', val: counts.societies, tab: 'societies' as AdminTab},
+                {label: 'Society Managers', val: counts.managers, tab: 'managers' as AdminTab},
               ].map((kpi) => (
                 <button
                   key={kpi.label}
@@ -963,6 +1271,203 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
+        {/* 4B. ZERO-KNOWLEDGE SOCIETY MANAGERS REGISTRY */}
+        {activeTab === 'managers' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-[#111111]">
+                    Society Managers & Zero-Knowledge Access Control
+                  </h2>
+                  <p className="text-xs text-[#5A6558]">
+                    Register manager mobile numbers and assign each manager to a housing society. Managers create their own private username and password via SMS OTP — their login credentials are never stored in view or shown to Master Admin.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={revokingSessions}
+                    onClick={() => void handleRevokeAllManagerSessions()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-400 bg-amber-50 text-amber-900 text-xs font-bold hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    {revokingSessions ? 'Revoking...' : 'Force-Logout All Manager Sessions'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAdminSession();
+                      onCloseAdmin();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#1F3B08]/20 bg-[#F5F7F4] text-[#111111] text-xs font-bold hover:bg-[#E7EFE2] cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Lock Master Session
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[#0F3A1A]/5 border border-[#1F3B08]/15 text-xs text-[#1F3B08]">
+                <strong>Master Admin Recovery Guarantee:</strong> Master Admin access is strictly locked to SMS OTP on <span className="font-mono font-bold">+923008006322</span>. If your website is ever compromised, open <strong>Admin Panel → Emergency Takeover</strong> to revoke all previous sessions immediately via OTP on +923008006322.
+              </div>
+
+              {/* Add Manager Form */}
+              <form
+                onSubmit={handleAddManager}
+                className="p-4 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 grid grid-cols-1 md:grid-cols-4 gap-3 items-end text-xs"
+              >
+                <div>
+                  <label className="block font-semibold text-[#111111] mb-1">
+                    Manager Full Name <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newMgrName}
+                    onChange={(e) => setNewMgrName(e.target.value)}
+                    placeholder="e.g. Bilal Ahmed"
+                    className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#111111] mb-1">
+                    Registered Phone (+92 / 03XX) <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={newMgrPhone}
+                    onChange={(e) => setNewMgrPhone(e.target.value)}
+                    placeholder="03001234567"
+                    className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#111111] mb-1">
+                    Assigned Housing Society <span className="text-red-600">*</span>
+                  </label>
+                  <select
+                    required
+                    value={newMgrSocietyId}
+                    onChange={(e) => setNewMgrSocietyId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white"
+                  >
+                    {societies.length === 0 && <option value="">Add a society first</option>}
+                    {societies.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.city})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingMgr || societies.length === 0}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  {savingMgr ? 'Adding...' : 'Add Society Manager'}
+                </button>
+              </form>
+
+              {managers.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[#5A6558] border border-dashed border-[#1F3B08]/20 rounded-xl">
+                  No society managers registered yet. Add a manager&apos;s name, mobile number, and assigned housing society above.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {managers.map((mgr) => (
+                    <div
+                      key={mgr.id}
+                      className="p-4 rounded-xl border border-[#1F3B08]/15 bg-[#F5F7F4]/50 flex flex-col justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-[#111111]">{mgr.fullName}</h3>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                mgr.isActive
+                                  ? 'bg-[#6BB11E]/20 text-[#1F3B08]'
+                                  : 'bg-red-100 text-red-800'
+                              }`}
+                            >
+                              {mgr.isActive ? 'ACTIVE' : 'SUSPENDED'}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
+                                mgr.credentialsSet
+                                  ? 'bg-[#1F3B08]/10 text-[#1F3B08]'
+                                  : 'bg-amber-100 text-amber-900'
+                              }`}
+                            >
+                              {mgr.credentialsSet ? 'Credentials Created (Private)' : 'Awaiting OTP Setup'}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="font-mono text-[#1F3B08] font-semibold">
+                          {mgr.phoneNumber}
+                        </div>
+                        <div className="text-[#5A6558]">
+                          Assigned Society: <strong className="text-[#111111]">{mgr.societyName}</strong>
+                        </div>
+                        <div className="text-[11px] text-[#5A6558] italic">
+                          Manager username &amp; password are strictly private (hashed on server).
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1F3B08]/10">
+                        <select
+                          aria-label={`Reassign society for ${mgr.fullName}`}
+                          value={mgr.societyId}
+                          onChange={(e) => {
+                            const nextSoc = societies.find((s) => s.id === e.target.value);
+                            if (nextSoc && nextSoc.id !== mgr.societyId) {
+                              void handleUpdateManager(mgr, {
+                                societyId: nextSoc.id,
+                                societyName: nextSoc.name,
+                              });
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white text-[11px] font-semibold text-[#111111]"
+                        >
+                          {societies.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleUpdateManager(mgr, {isActive: !mgr.isActive})}
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                              mgr.isActive
+                                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                : 'border-[#6BB11E] bg-[#6BB11E]/15 text-[#1F3B08] hover:bg-[#6BB11E]/25'
+                            }`}
+                          >
+                            {mgr.isActive ? 'Disable' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteMgrTarget(mgr)}
+                            className="px-3 py-1.5 rounded-lg border border-red-200 bg-white text-[11px] font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* 5. ESCROW BUYER LEADS CRM */}
         {activeTab === 'leads' && (
           <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
@@ -1341,6 +1846,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="px-4 py-2 rounded-xl bg-red-700 text-white text-xs font-bold hover:bg-red-800 disabled:opacity-50 cursor-pointer"
                 >
                   {deletingSociety ? 'Removing...' : 'Confirm Remove'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Remove Society Manager Modal */}
+      {deleteMgrTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 bg-red-700 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <Trash2 className="w-4 h-4" />
+                Remove Society Manager
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteMgrTarget(null)}
+                className="p-1 text-white/80 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs text-[#111111]">
+              <p className="leading-relaxed text-[#5A6558]">
+                Remove <strong className="text-[#111111]">{deleteMgrTarget.fullName}</strong> (
+                <span className="font-mono">{deleteMgrTarget.phoneNumber}</span>) from{' '}
+                <strong className="text-[#111111]">{deleteMgrTarget.societyName}</strong>? Their active sessions and credentials will be deleted immediately.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteMgrTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-[#1F3B08]/20 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingMgr}
+                  onClick={() => void handleConfirmDeleteManager()}
+                  className="px-4 py-2 rounded-xl bg-red-700 text-white text-xs font-bold hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {deletingMgr ? 'Removing...' : 'Confirm Remove'}
                 </button>
               </div>
             </div>

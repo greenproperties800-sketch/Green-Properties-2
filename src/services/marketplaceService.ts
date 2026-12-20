@@ -25,6 +25,7 @@ import {
   ListingStatus,
   PropertyListing,
   RejectionTag,
+  SocietyManager,
   VALIDATION_LIMITS,
 } from '../types/realestate';
 
@@ -370,6 +371,56 @@ export async function adminUpdateLeadStatus(
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchAdminManagers(): Promise<SocietyManager[]> {
+  const path = 'managers';
+  try {
+    const q = query(collection(db, path), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as SocietyManager);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function adminSaveManager(
+  manager: Omit<SocietyManager, 'createdAt' | 'updatedAt'>,
+  isNew: boolean
+): Promise<void> {
+  const path = `managers/${manager.id}`;
+  const ref = doc(db, 'managers', manager.id);
+  const payload = {
+    id: manager.id,
+    societyId: manager.societyId,
+    societyName: clampStr(manager.societyName, VALIDATION_LIMITS.societyNameMaxLength),
+    fullName: clampStr(manager.fullName, VALIDATION_LIMITS.displayNameMaxLength),
+    phoneNumber: clampStr(manager.phoneNumber, VALIDATION_LIMITS.phoneMaxLength),
+    isActive: Boolean(manager.isActive),
+    credentialsSet: Boolean(manager.credentialsSet),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    if (isNew) {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteManager(managerId: string): Promise<void> {
+  const path = `managers/${managerId}`;
+  try {
+    await deleteDoc(doc(db, 'managers', managerId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 

@@ -164,3 +164,39 @@ export interface BuyerLead {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+/**
+ * Zero-knowledge manager registry record visible to Master Admin.
+ * Never stores manager username, password, salt, or password hash.
+ */
+export interface SocietyManager {
+  id: string;
+  societyId: string;
+  societyName: string;
+  fullName: string;
+  phoneNumber: string;
+  isActive: boolean;
+  credentialsSet: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SocietyAnalytics {
+  total: number;
+  approved: number;
+  pending: number;
+  disapproved: number;
+  sellCount: number;
+  rentCount: number;
+  residentialCount: number;
+  commercialCount: number;
+  developedCount: number;
+  underDevCount: number;
+  withVideoCount: number;
+  totalSellValuePkr: number;
+  avgSellPricePkr: number;
+  avgMonthlyRentPkr: number;
+  byBlock: Record<string, number>;
+  bySize: Record<string, number>;
+  byType: Record<string, number>;
+}

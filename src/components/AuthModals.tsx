@@ -519,45 +519,61 @@ export const MandatoryPhoneModal: React.FC = () => {
 };
 
 /* -------------------------------------------------------------------------- */
-/* 3. Strict Admin Security Gate Modal                                        */
+/* 3. Strict Master Admin (+923008006322 SMS OTP Only) & Manager Portal Gate  */
 /* -------------------------------------------------------------------------- */
 export const AdminGateModal: React.FC<{
   open: boolean;
   onClose: () => void;
   onSuccess: () => void;
-}> = ({open, onClose, onSuccess}) => {
-  const {signInWithGoogle, setAdminBearerToken, redirectAuthError, clearRedirectStatus} = useAuth();
-  const [mode, setMode] = useState<'google' | 'otp' | 'reset'>('google');
-  const [needsBootstrap, setNeedsBootstrap] = useState(false);
+  onManagerSuccess: () => void;
+  initialPortal?: 'master' | 'manager';
+}> = ({open, onClose, onSuccess, onManagerSuccess, initialPortal = 'master'}) => {
+  const {setAdminBearerToken, setManagerSession, redirectAuthError, clearRedirectStatus} = useAuth();
+  const [portal, setPortal] = useState<'master' | 'manager'>(initialPortal);
 
-  const [email, setEmail] = useState(OFFICIAL_ADMIN_EMAIL);
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [emailOtpSent, setEmailOtpSent] = useState(false);
-  const [emailOtp, setEmailOtp] = useState('');
-  const [previewEmailOtp, setPreviewEmailOtp] = useState<string | null>(null);
+  // Master Admin SMS OTP states
+  const [masterMode, setMasterMode] = useState<'login' | 'recover'>('login');
+  const [masterPhone, setMasterPhone] = useState('');
+  const [masterOtpSent, setMasterOtpSent] = useState(false);
+  const [masterOtp, setMasterOtp] = useState('');
+  const [masterPreviewOtp, setMasterPreviewOtp] = useState<string | null>(null);
+  const [revokeAllManagers, setRevokeAllManagers] = useState(false);
 
-  const [resetPhone, setResetPhone] = useState('');
-  const [resetOtpSent, setResetOtpSent] = useState(false);
-  const [resetOtp, setResetOtp] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [previewResetOtp, setPreviewResetOtp] = useState<string | null>(null);
+  // Society Manager states
+  const [managerMode, setManagerMode] = useState<'password' | 'otp' | 'setup'>('password');
+  const [mgrUsername, setMgrUsername] = useState('');
+  const [mgrPassword, setMgrPassword] = useState('');
+  const [mgrConfirmPassword, setMgrConfirmPassword] = useState('');
+  const [mgrPhone, setMgrPhone] = useState('');
+  const [mgrOtpSent, setMgrOtpSent] = useState(false);
+  const [mgrOtp, setMgrOtp] = useState('');
+  const [mgrPreviewOtp, setMgrPreviewOtp] = useState<string | null>(null);
+  const [mgrMatchedInfo, setMgrMatchedInfo] = useState<{fullName: string; societyName: string} | null>(null);
 
+  const [smsConfigured, setSmsConfigured] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
     if (!open) return;
+    setPortal(initialPortal);
     setError('');
     setNotice('');
+    setMasterOtpSent(false);
+    setMasterOtp('');
+    setMasterPreviewOtp(null);
+    setMgrOtpSent(false);
+    setMgrOtp('');
+    setMgrPreviewOtp(null);
+    setMgrMatchedInfo(null);
     fetch('/api/admin/status')
       .then(parseApiJson)
       .then((d) => {
-        setNeedsBootstrap(Boolean(d.needsBootstrap));
+        setSmsConfigured(Boolean(d.smsGatewayConfigured));
       })
       .catch(() => {});
-  }, [open]);
+  }, [open, initialPortal]);
 
   useEffect(() => {
     if (!open || !redirectAuthError) return;
@@ -568,225 +584,269 @@ export const AdminGateModal: React.FC<{
 
   if (!open) return null;
 
-  const handleGoogleAdmin = () => {
-    const authPromise = signInWithGoogle('BUYER', 'admin');
+  // --- Master Admin Login via +923008006322 SMS OTP ONLY ---
+  const handleMasterSendOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    const normalized = normalizePkPhone(masterPhone);
+    if (!normalized) {
+      setError('Enter the authorized Pakistani Master Admin mobile number (+923008006322).');
+      return;
+    }
+    setLoading(true);
+    try {
+      const endpoint =
+        masterMode === 'recover'
+          ? '/api/admin/master/recover-send-otp'
+          : '/api/admin/master/send-otp';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({phoneNumber: normalized}),
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Number rejected.'));
+      setMasterOtpSent(true);
+      setMasterPreviewOtp(typeof data.previewCode === 'string' ? data.previewCode : null);
+      setNotice(
+        masterMode === 'recover'
+          ? `Emergency recovery SMS OTP issued to ${OFFICIAL_ADMIN_RESET_PHONE}.`
+          : `6-digit Master Admin SMS OTP issued to ${OFFICIAL_ADMIN_RESET_PHONE}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send Master Admin OTP.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMasterVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    const normalized = normalizePkPhone(masterPhone);
+    if (!normalized) {
+      setError('Invalid Master Admin mobile number.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const endpoint =
+        masterMode === 'recover'
+          ? '/api/admin/master/recover-confirm'
+          : '/api/admin/master/verify-otp';
+      const payload =
+        masterMode === 'recover'
+          ? {phoneNumber: normalized, otp: masterOtp, revokeAllManagers}
+          : {phoneNumber: normalized, otp: masterOtp};
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload),
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Verification failed.'));
+      setAdminBearerToken(typeof data.adminToken === 'string' ? data.adminToken : null);
+      onSuccess();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid Master Admin OTP.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // --- Society Manager Password Login ---
+  const handleManagerPasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError('');
     setNotice('');
     setLoading(true);
-    authPromise
-      .then(({isAdminEmail, redirected}) => {
-        if (redirected) {
-          setNotice('Popup was blocked by your browser — redirecting to Google Sign-In...');
-          return;
-        }
-        setLoading(false);
-        if (!isAdminEmail) {
-          setError(
-            `Access Denied: Admin Panel is strictly locked to ${OFFICIAL_ADMIN_EMAIL}. Please sign in with that official Google account.`
-          );
-          return;
-        }
-        onSuccess();
-        onClose();
-      })
-      .catch((err) => {
-        setError(formatAuthError(err, 'Google Admin sign-in failed.'));
-        setLoading(false);
+    try {
+      const res = await fetch('/api/manager/login-password', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({username: mgrUsername, password: mgrPassword}),
       });
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Invalid manager credentials.'));
+      setManagerSession(
+        typeof data.managerToken === 'string' ? data.managerToken : null,
+        (data.manager as Parameters<typeof setManagerSession>[1]) || null
+      );
+      onManagerSuccess();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Manager login failed.');
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleBootstrapPassword = async (e: React.FormEvent) => {
+  // --- Society Manager Send OTP (Direct Login or Setup/Reset Credentials) ---
+  const handleManagerSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (password.length < 8) {
-      setError('Admin password must be at least 8 characters.');
+    setNotice('');
+    const normalized = normalizePkPhone(mgrPhone);
+    if (!normalized) {
+      setError('Enter your registered Pakistani mobile number (+923XXXXXXXXX or 03XXXXXXXXX).');
       return;
     }
-    if (password !== confirmPassword) {
+    setLoading(true);
+    try {
+      const endpoint =
+        managerMode === 'setup' ? '/api/manager/setup/send-otp' : '/api/manager/login/send-otp';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({phoneNumber: normalized}),
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'Number not registered.'));
+      setMgrOtpSent(true);
+      setMgrPreviewOtp(typeof data.previewCode === 'string' ? data.previewCode : null);
+      if (typeof data.fullName === 'string' && typeof data.societyName === 'string') {
+        setMgrMatchedInfo({fullName: data.fullName, societyName: data.societyName});
+      }
+      setNotice(`6-digit SMS OTP issued for ${normalized}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send Manager OTP.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleManagerOtpLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const normalized = normalizePkPhone(mgrPhone);
+      const res = await fetch('/api/manager/login/verify-otp', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({phoneNumber: normalized, otp: mgrOtp}),
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(String(data.error || 'OTP verification failed.'));
+      setManagerSession(
+        typeof data.managerToken === 'string' ? data.managerToken : null,
+        (data.manager as Parameters<typeof setManagerSession>[1]) || null
+      );
+      onManagerSuccess();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid Manager OTP.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleManagerSetupConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (mgrPassword.length < 8) {
+      setError('Password must be at least 8 characters.');
+      return;
+    }
+    if (mgrPassword !== mgrConfirmPassword) {
       setError('Passwords do not match.');
       return;
     }
     setLoading(true);
     try {
-      const res = await fetch('/api/admin/bootstrap', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({email, password}),
-      });
-      const data = await parseApiJson(res);
-      if (!res.ok) throw new Error(String(data.error || 'Could not configure password.'));
-      setNeedsBootstrap(false);
-      setNotice('Initial Admin password configured. Request a 6-digit Email OTP below to sign in.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Setup failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleSendEmailOtp = async () => {
-    setError('');
-    setNotice('');
-    if (email.trim().toLowerCase() !== OFFICIAL_ADMIN_EMAIL) {
-      setError(`Only ${OFFICIAL_ADMIN_EMAIL} is permitted.`);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await fetch('/api/admin/send-email-otp', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({email}),
-      });
-      const data = await parseApiJson(res);
-      if (!res.ok) throw new Error(String(data.error || 'Failed to send Email OTP.'));
-      setEmailOtpSent(true);
-      setPreviewEmailOtp(typeof data.previewCode === 'string' ? data.previewCode : null);
-      setNotice(`6-digit OTP issued for ${OFFICIAL_ADMIN_EMAIL}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send Email OTP.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleEmailOtpLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      const res = await fetch('/api/admin/verify-login', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({email, password, otp: emailOtp}),
-      });
-      const data = await parseApiJson(res);
-      if (!res.ok) throw new Error(String(data.error || 'Admin login failed.'));
-      setAdminBearerToken(typeof data.adminToken === 'string' ? data.adminToken : null);
-      onSuccess();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Verification failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleSendResetOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setNotice('');
-    setLoading(true);
-    try {
-      const res = await fetch('/api/admin/reset-send-otp', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({phoneNumber: resetPhone}),
-      });
-      const data = await parseApiJson(res);
-      if (!res.ok) throw new Error(String(data.error || 'Reset verification rejected.'));
-      setResetOtpSent(true);
-      setPreviewResetOtp(typeof data.previewCode === 'string' ? data.previewCode : null);
-      setNotice(`SMS/WhatsApp verification OTP sent to ${OFFICIAL_ADMIN_RESET_PHONE}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Phone number rejected.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleConfirmReset = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      const res = await fetch('/api/admin/reset-confirm', {
+      const normalized = normalizePkPhone(mgrPhone);
+      const res = await fetch('/api/manager/setup/confirm', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
-          phoneNumber: resetPhone,
-          otp: resetOtp,
-          newPassword,
+          phoneNumber: normalized,
+          otp: mgrOtp,
+          username: mgrUsername,
+          password: mgrPassword,
         }),
       });
       const data = await parseApiJson(res);
-      if (!res.ok) throw new Error(String(data.error || 'Password reset failed.'));
-      setNotice('Admin password updated successfully. You may now sign in.');
-      setMode('otp');
-      setResetOtpSent(false);
-      setResetOtp('');
-      setNewPassword('');
+      if (!res.ok) throw new Error(String(data.error || 'Account setup failed.'));
+      setManagerSession(
+        typeof data.managerToken === 'string' ? data.managerToken : null,
+        (data.manager as Parameters<typeof setManagerSession>[1]) || null
+      );
+      onManagerSuccess();
+      onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not reset password.');
+      setError(err instanceof Error ? err.message : 'Failed to create manager credentials.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4">
-      <div className="w-full max-w-lg bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4 overflow-y-auto">
+      <div className="w-full max-w-lg bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden my-auto">
         <div className="px-6 py-4 bg-[#0F3A1A] text-white flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-white p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
               <img src={EMBLEM_SRC} alt="GREEN PROPERTIES" className="w-full h-full object-contain" />
             </div>
             <div>
-              <h2 className="text-base font-bold">GREEN Properties Admin Gate</h2>
+              <h2 className="text-base font-bold">
+                {portal === 'master' ? 'Master Admin SMS OTP Gate' : 'Housing Society Manager Portal'}
+              </h2>
               <p className="text-xs text-white/80">
-                Restricted strictly to {OFFICIAL_ADMIN_EMAIL}
+                {portal === 'master'
+                  ? `Exclusive Master Access via ${OFFICIAL_ADMIN_RESET_PHONE} SMS OTP`
+                  : 'Assigned Society Access via Registered Phone Number'}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            aria-label="Close admin login"
+            aria-label="Close access gate"
             className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 space-y-5">
-          {/* Mode Tabs */}
-          <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#F5F7F4] rounded-xl border border-[#1F3B08]/10">
+        <div className="p-6 space-y-4">
+          {/* Primary Role Switcher: Master Admin vs Society Manager */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#F5F7F4] rounded-xl border border-[#1F3B08]/10">
             <button
               type="button"
               onClick={() => {
-                setMode('google');
+                setPortal('master');
                 setError('');
+                setNotice('');
               }}
-              className={`py-2 px-2 rounded-lg text-xs font-semibold transition-colors ${
-                mode === 'google' ? 'bg-[#1F3B08] text-white' : 'text-[#5A6558] hover:text-[#111111]'
+              className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors ${
+                portal === 'master' ? 'bg-[#1F3B08] text-white shadow-sm' : 'text-[#5A6558] hover:text-[#111111]'
               }`}
             >
-              Google Sign-In
+              Master Admin (OTP Only)
             </button>
             <button
               type="button"
               onClick={() => {
-                setMode('otp');
+                setPortal('manager');
                 setError('');
+                setNotice('');
               }}
-              className={`py-2 px-2 rounded-lg text-xs font-semibold transition-colors ${
-                mode === 'otp' ? 'bg-[#1F3B08] text-white' : 'text-[#5A6558] hover:text-[#111111]'
+              className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors ${
+                portal === 'manager' ? 'bg-[#1F3B08] text-white shadow-sm' : 'text-[#5A6558] hover:text-[#111111]'
               }`}
             >
-              Email OTP + Pass
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('reset');
-                setError('');
-              }}
-              className={`py-2 px-2 rounded-lg text-xs font-semibold transition-colors ${
-                mode === 'reset' ? 'bg-[#1F3B08] text-white' : 'text-[#5A6558] hover:text-[#111111]'
-              }`}
-            >
-              Reset Password
+              Society Manager
             </button>
           </div>
+
+          {!smsConfigured && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
+              <strong>Preview SMS Mode:</strong> Connect <code>SMS_WEBHOOK_URL</code> in server secrets for live carrier SMS delivery. In preview, generated OTP codes appear on-screen after requesting.
+            </div>
+          )}
 
           {error && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
@@ -802,219 +862,424 @@ export const AdminGateModal: React.FC<{
             </div>
           )}
 
-          {mode === 'google' && (
+          {portal === 'master' && (
             <div className="space-y-4">
-              <div className="p-4 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/10 text-xs text-[#5A6558] leading-relaxed">
-                Sign in with the official Google workspace account{' '}
-                <strong className="text-[#111111]">{OFFICIAL_ADMIN_EMAIL}</strong> to unlock full Firestore Admin privileges (Society Control, Listing Audits, Inventory CRUD, and Escrow Leads CRM).
-              </div>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleGoogleAdmin}
-                className="w-full py-3 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-semibold text-sm flex items-center justify-center gap-3 transition-colors disabled:opacity-60"
-              >
-                <ShieldCheck className="w-4 h-4 text-[#6BB11E]" />
-                {loading ? 'Verifying Google Account...' : `Verify with Google (${OFFICIAL_ADMIN_EMAIL})`}
-              </button>
-            </div>
-          )}
-
-          {mode === 'otp' && needsBootstrap && (
-            <form onSubmit={handleBootstrapPassword} className="space-y-4">
-              <div className="p-3.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/10 text-xs text-[#5A6558]">
-                First-time setup: set the Admin access password for{' '}
-                <strong className="text-[#111111]">{OFFICIAL_ADMIN_EMAIL}</strong>.
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  Official Admin Email
-                </label>
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm bg-[#F5F7F4]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  Create Admin Password (min 8 chars)
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  Confirm Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-semibold text-sm transition-colors"
-              >
-                {loading ? 'Saving Password...' : 'Save Initial Admin Password'}
-              </button>
-            </form>
-          )}
-
-          {mode === 'otp' && !needsBootstrap && (
-            <form onSubmit={handleEmailOtpLogin} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  Official Admin Email
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-[#5A6558] absolute left-3.5 top-3" />
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  Admin Password
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-[#5A6558] absolute left-3.5 top-3" />
-                  <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter Admin Password"
-                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm"
-                  />
-                </div>
-              </div>
-              <div className="flex items-end gap-2">
-                <div className="flex-1">
-                  <label className="block text-xs font-semibold text-[#111111] mb-1">
-                    6-Digit Email OTP
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    required
-                    value={emailOtp}
-                    onChange={(e) => setEmailOtp(e.target.value.replace(/\D/g, ''))}
-                    placeholder="000000"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 font-mono text-sm tracking-widest"
-                  />
-                </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
                 <button
                   type="button"
-                  disabled={loading}
-                  onClick={handleSendEmailOtp}
-                  className="px-4 py-2.5 rounded-xl border border-[#1F3B08] text-[#1F3B08] hover:bg-[#1F3B08]/5 text-xs font-semibold whitespace-nowrap"
+                  onClick={() => {
+                    setMasterMode('login');
+                    setMasterOtpSent(false);
+                    setMasterOtp('');
+                    setMasterPreviewOtp(null);
+                    setError('');
+                    setNotice('');
+                  }}
+                  className={`py-2 px-3 rounded-lg border font-semibold ${
+                    masterMode === 'login'
+                      ? 'border-[#1F3B08] bg-[#1F3B08]/5 text-[#1F3B08]'
+                      : 'border-[#1F3B08]/15 text-[#5A6558]'
+                  }`}
                 >
-                  {emailOtpSent ? 'Resend OTP' : 'Send Email OTP'}
+                  SMS OTP Sign-In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMasterMode('recover');
+                    setMasterOtpSent(false);
+                    setMasterOtp('');
+                    setMasterPreviewOtp(null);
+                    setError('');
+                    setNotice('');
+                  }}
+                  className={`py-2 px-3 rounded-lg border font-semibold ${
+                    masterMode === 'recover'
+                      ? 'border-red-600 bg-red-50 text-red-700'
+                      : 'border-[#1F3B08]/15 text-[#5A6558]'
+                  }`}
+                >
+                  Emergency Takeover
                 </button>
               </div>
-              {previewEmailOtp && (
-                <div className="p-2.5 rounded-lg bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs text-[#1F3B08]">
-                  Email OTP Preview Code: <strong className="font-mono">{previewEmailOtp}</strong>
-                </div>
-              )}
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-semibold text-sm transition-colors"
-              >
-                {loading ? 'Authenticating...' : 'Unlock Admin Panel'}
-              </button>
-            </form>
-          )}
 
-          {mode === 'reset' && (
-            <div className="space-y-4">
-              <div className="p-3.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs text-[#5A6558] leading-relaxed">
-                Admin password reset strictly requires SMS/WhatsApp OTP verification to the official owner number{' '}
-                <strong className="text-[#111111] font-mono">+923008006322 (03008006322)</strong>. All other phone numbers are automatically rejected.
+              <div className="p-3.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 text-xs text-[#5A6558] leading-relaxed">
+                {masterMode === 'recover' ? (
+                  <>
+                    <strong className="text-red-700">Emergency Hack Recovery:</strong> Verify SMS OTP on{' '}
+                    <strong className="text-[#111111] font-mono">+923008006322</strong> to immediately revoke every active Master Admin session and reclaim exclusive control.
+                  </>
+                ) : (
+                  <>
+                    Master Admin panel access is strictly locked to SMS OTP verification on{' '}
+                    <strong className="text-[#111111] font-mono">+923008006322 (03008006322)</strong>. No email, password, or other phone number can bypass this gate.
+                  </>
+                )}
               </div>
 
-              {!resetOtpSent ? (
-                <form onSubmit={handleSendResetOtp} className="space-y-3">
+              {!masterOtpSent ? (
+                <form onSubmit={handleMasterSendOtp} className="space-y-3">
                   <div>
                     <label className="block text-xs font-semibold text-[#111111] mb-1">
-                      Authorized Admin Mobile Number
+                      Master Admin Mobile Number
                     </label>
-                    <input
-                      type="tel"
-                      required
-                      value={resetPhone}
-                      onChange={(e) => setResetPhone(e.target.value)}
-                      placeholder="+923008006322 or 03008006322"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm tabular-nums"
-                    />
+                    <div className="relative">
+                      <Phone className="w-4 h-4 text-[#5A6558] absolute left-3.5 top-3" />
+                      <input
+                        type="tel"
+                        required
+                        value={masterPhone}
+                        onChange={(e) => setMasterPhone(e.target.value)}
+                        placeholder="+923008006322 or 03008006322"
+                        className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#6BB11E]"
+                      />
+                    </div>
                   </div>
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full py-2.5 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-semibold text-sm transition-colors"
+                    className={`w-full py-2.5 px-4 rounded-xl text-white font-semibold text-sm transition-colors disabled:opacity-60 ${
+                      masterMode === 'recover'
+                        ? 'bg-red-700 hover:bg-red-800'
+                        : 'bg-[#1F3B08] hover:bg-[#0F3A1A]'
+                    }`}
                   >
-                    {loading ? 'Verifying Number...' : 'Send SMS / WhatsApp Reset OTP'}
+                    {loading
+                      ? 'Sending SMS OTP...'
+                      : masterMode === 'recover'
+                      ? 'Send Emergency Recovery OTP'
+                      : 'Send Master Admin SMS OTP'}
                   </button>
                 </form>
               ) : (
-                <form onSubmit={handleConfirmReset} className="space-y-3">
-                  {previewResetOtp && (
+                <form onSubmit={handleMasterVerifyOtp} className="space-y-3">
+                  {masterPreviewOtp && (
                     <div className="p-2.5 rounded-lg bg-[#6BB11E]/10 border border-[#6BB11E]/30 text-xs text-[#1F3B08]">
-                      Reset OTP Preview Code: <strong className="font-mono">{previewResetOtp}</strong>
+                      SMS Preview Code: <strong className="font-mono text-sm">{masterPreviewOtp}</strong>
                     </div>
                   )}
                   <div>
                     <label className="block text-xs font-semibold text-[#111111] mb-1">
-                      6-Digit SMS / WhatsApp OTP
+                      6-Digit SMS OTP sent to {OFFICIAL_ADMIN_RESET_PHONE}
                     </label>
                     <input
                       type="text"
                       inputMode="numeric"
                       maxLength={6}
                       required
-                      value={resetOtp}
-                      onChange={(e) => setResetOtp(e.target.value.replace(/\D/g, ''))}
+                      value={masterOtp}
+                      onChange={(e) => setMasterOtp(e.target.value.replace(/\D/g, ''))}
                       placeholder="000000"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 font-mono text-sm tracking-widest"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-center font-mono text-lg tracking-widest focus:outline-none focus:ring-2 focus:ring-[#6BB11E]"
+                    />
+                  </div>
+                  {masterMode === 'recover' && (
+                    <label className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={revokeAllManagers}
+                        onChange={(e) => setRevokeAllManagers(e.target.checked)}
+                        className="mt-0.5 accent-red-700"
+                      />
+                      <span>
+                        Also force-logout all active Housing Society Manager sessions immediately
+                      </span>
+                    </label>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMasterOtpSent(false);
+                        setMasterOtp('');
+                      }}
+                      className="px-4 py-2.5 rounded-xl border border-[#1F3B08]/20 text-xs font-semibold text-[#5A6558]"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className={`flex-1 py-2.5 px-4 rounded-xl text-white font-semibold text-sm transition-colors disabled:opacity-60 ${
+                        masterMode === 'recover'
+                          ? 'bg-red-700 hover:bg-red-800'
+                          : 'bg-[#1F3B08] hover:bg-[#0F3A1A]'
+                      }`}
+                    >
+                      {loading
+                        ? 'Verifying...'
+                        : masterMode === 'recover'
+                        ? 'Reclaim Master Access Now'
+                        : 'Verify OTP & Enter Master Panel'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
+          {portal === 'manager' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-3 gap-1 p-1 bg-[#F5F7F4] rounded-xl border border-[#1F3B08]/10 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManagerMode('password');
+                    setError('');
+                    setNotice('');
+                  }}
+                  className={`py-1.5 px-2 rounded-lg ${
+                    managerMode === 'password' ? 'bg-white text-[#1F3B08] shadow-sm' : 'text-[#5A6558]'
+                  }`}
+                >
+                  User / Pass
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManagerMode('otp');
+                    setMgrOtpSent(false);
+                    setMgrOtp('');
+                    setMgrPreviewOtp(null);
+                    setMgrMatchedInfo(null);
+                    setError('');
+                    setNotice('');
+                  }}
+                  className={`py-1.5 px-2 rounded-lg ${
+                    managerMode === 'otp' ? 'bg-white text-[#1F3B08] shadow-sm' : 'text-[#5A6558]'
+                  }`}
+                >
+                  SMS OTP Login
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManagerMode('setup');
+                    setMgrOtpSent(false);
+                    setMgrOtp('');
+                    setMgrPreviewOtp(null);
+                    setMgrMatchedInfo(null);
+                    setError('');
+                    setNotice('');
+                  }}
+                  className={`py-1.5 px-2 rounded-lg ${
+                    managerMode === 'setup' ? 'bg-white text-[#1F3B08] shadow-sm' : 'text-[#5A6558]'
+                  }`}
+                >
+                  Setup / Reset
+                </button>
+              </div>
+
+              {managerMode === 'password' && (
+                <form onSubmit={handleManagerPasswordLogin} className="space-y-3">
+                  <p className="text-xs text-[#5A6558]">
+                    Sign in with your self-created username and password. First time here? Switch to <strong>Setup / Reset</strong> to create credentials using SMS OTP on your registered number.
+                  </p>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      Manager Username
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={mgrUsername}
+                      onChange={(e) => setMgrUsername(e.target.value)}
+                      placeholder="e.g. usman.dha"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm focus:outline-none focus:ring-2 focus:ring-[#6BB11E]"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#111111] mb-1">
-                      New Admin Password (min 8 chars)
+                      Password
                     </label>
-                    <input
-                      type="password"
-                      required
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm"
-                    />
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-[#5A6558] absolute left-3.5 top-3" />
+                      <input
+                        type="password"
+                        required
+                        value={mgrPassword}
+                        onChange={(e) => setMgrPassword(e.target.value)}
+                        placeholder="Enter your password"
+                        className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm focus:outline-none focus:ring-2 focus:ring-[#6BB11E]"
+                      />
+                    </div>
                   </div>
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full py-2.5 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-semibold text-sm transition-colors"
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-semibold text-sm disabled:opacity-60"
                   >
-                    {loading ? 'Updating Password...' : 'Confirm Password Reset'}
+                    {loading ? 'Signing In...' : 'Open Assigned Society Panel'}
                   </button>
+                </form>
+              )}
+
+              {(managerMode === 'otp' || managerMode === 'setup') && !mgrOtpSent && (
+                <form onSubmit={handleManagerSendOtp} className="space-y-3">
+                  <p className="text-xs text-[#5A6558] leading-relaxed">
+                    {managerMode === 'setup'
+                      ? 'Enter the mobile number registered earlier by the Master Admin. After SMS OTP verification, you will privately create your own username and password (never visible to Master Admin).'
+                      : 'Enter your registered Housing Society Manager mobile number to receive a 6-digit login OTP.'}
+                  </p>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      Registered Manager Mobile Number (+92 / 03XX)
+                    </label>
+                    <div className="relative">
+                      <Phone className="w-4 h-4 text-[#5A6558] absolute left-3.5 top-3" />
+                      <input
+                        type="tel"
+                        required
+                        value={mgrPhone}
+                        onChange={(e) => setMgrPhone(e.target.value)}
+                        placeholder="03001234567 or +923001234567"
+                        className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#6BB11E]"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-semibold text-sm disabled:opacity-60"
+                  >
+                    {loading ? 'Verifying Number...' : 'Send 6-Digit SMS OTP'}
+                  </button>
+                </form>
+              )}
+
+              {managerMode === 'otp' && mgrOtpSent && (
+                <form onSubmit={handleManagerOtpLogin} className="space-y-3">
+                  {mgrMatchedInfo && (
+                    <div className="p-2.5 rounded-lg bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs text-[#111111]">
+                      Manager: <strong>{mgrMatchedInfo.fullName}</strong> · Society:{' '}
+                      <strong className="text-[#1F3B08]">{mgrMatchedInfo.societyName}</strong>
+                    </div>
+                  )}
+                  {mgrPreviewOtp && (
+                    <div className="p-2.5 rounded-lg bg-[#6BB11E]/10 border border-[#6BB11E]/30 text-xs text-[#1F3B08]">
+                      SMS Preview Code: <strong className="font-mono text-sm">{mgrPreviewOtp}</strong>
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      6-Digit SMS OTP
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={mgrOtp}
+                      onChange={(e) => setMgrOtp(e.target.value.replace(/\D/g, ''))}
+                      placeholder="000000"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F3B08]/20 text-center font-mono text-lg tracking-widest"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMgrOtpSent(false)}
+                      className="px-4 py-2.5 rounded-xl border border-[#1F3B08]/20 text-xs font-semibold text-[#5A6558]"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-semibold text-sm disabled:opacity-60"
+                    >
+                      {loading ? 'Verifying...' : 'Verify & Open Society Panel'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {managerMode === 'setup' && mgrOtpSent && (
+                <form onSubmit={handleManagerSetupConfirm} className="space-y-3">
+                  {mgrMatchedInfo && (
+                    <div className="p-2.5 rounded-lg bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs text-[#111111]">
+                      Welcome <strong>{mgrMatchedInfo.fullName}</strong> · Assigned Society:{' '}
+                      <strong className="text-[#1F3B08]">{mgrMatchedInfo.societyName}</strong>
+                    </div>
+                  )}
+                  {mgrPreviewOtp && (
+                    <div className="p-2.5 rounded-lg bg-[#6BB11E]/10 border border-[#6BB11E]/30 text-xs text-[#1F3B08]">
+                      SMS Preview Code: <strong className="font-mono text-sm">{mgrPreviewOtp}</strong>
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      6-Digit SMS OTP
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={mgrOtp}
+                      onChange={(e) => setMgrOtp(e.target.value.replace(/\D/g, ''))}
+                      placeholder="000000"
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#1F3B08]/20 text-center font-mono text-base tracking-widest"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      Create Private Username (4–32 chars)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={mgrUsername}
+                      onChange={(e) => setMgrUsername(e.target.value)}
+                      placeholder="e.g. tariq.bahria"
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#1F3B08]/20 text-sm"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#111111] mb-1">
+                        New Password (min 8)
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        value={mgrPassword}
+                        onChange={(e) => setMgrPassword(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#1F3B08]/20 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#111111] mb-1">
+                        Confirm Password
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        value={mgrConfirmPassword}
+                        onChange={(e) => setMgrConfirmPassword(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#1F3B08]/20 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[#5A6558]">
+                    Your username and password are stored hashed on the server and are <strong>never</strong> shown to the Master Admin.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMgrOtpSent(false)}
+                      className="px-4 py-2.5 rounded-xl border border-[#1F3B08]/20 text-xs font-semibold text-[#5A6558]"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-semibold text-sm disabled:opacity-60"
+                    >
+                      {loading ? 'Saving...' : 'Create Credentials & Enter Panel'}
+                    </button>
+                  </div>
                 </form>
               )}
             </div>

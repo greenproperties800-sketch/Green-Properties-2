@@ -454,6 +454,53 @@
         }
       },
       "required": ["uid", "email", "createdAt"]
+    },
+    "SocietyManager": {
+      "title": "SocietyManager",
+      "description": "Zero-knowledge Housing Society Manager registry entry managed by Master Admin. Credentials (username/password) are never stored here.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "phoneNumber": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "credentialsSet": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "societyId", "societyName", "fullName", "phoneNumber", "isActive", "credentialsSet", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -480,6 +527,10 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Admin authorization registry."
+    },
+    "/managers/{managerId}": {
+      "schema": { "$ref": "#/entities/SocietyManager" },
+      "description": "Zero-knowledge Housing Society Manager registry readable and writable exclusively by Master Admin."
     }
   }
 }
