@@ -98,7 +98,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   onCloseManager,
   onRefreshPublic,
 }) => {
-  const {activeManager, managerBearerToken, clearManagerSession} = useAuth();
+  const {activeManager, getIdToken, clearManagerSession} = useAuth();
   const [activeTab, setActiveTab] = useState<ManagerTab>('analytics');
   const [society, setSociety] = useState<HousingSociety | null>(null);
   const [listings, setListings] = useState<PropertyListing[]>([]);
@@ -122,13 +122,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [creatingListing, setCreatingListing] = useState(false);
   const [editingListing, setEditingListing] = useState<PropertyListing | null>(null);
 
-  const authHeaders = useMemo(
-    () => ({
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const token = await getIdToken();
+    return {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${managerBearerToken || ''}`,
-    }),
-    [managerBearerToken]
-  );
+      ...(token ? {Authorization: `Bearer ${token}`} : {}),
+    };
+  }, [getIdToken]);
 
   const handleAuthFailure = useCallback((status: number, message?: string) => {
     if (status === 401 || status === 403) {
@@ -141,13 +141,12 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   }, []);
 
   const loadWorkspace = useCallback(async () => {
-    if (!managerBearerToken || !activeManager) return;
+    if (!activeManager) return;
     setLoading(true);
     setErrorMsg('');
     try {
-      const res = await fetch('/api/manager/workspace', {
-        headers: {Authorization: `Bearer ${managerBearerToken}`},
-      });
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/manager/workspace', {headers});
       const data = await parseApiJson(res);
       if (!res.ok) {
         if (!handleAuthFailure(res.status, String(data?.error || ''))) {
@@ -166,7 +165,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [managerBearerToken, activeManager, fallbackSocieties, handleAuthFailure]);
+  }, [getAuthHeaders, activeManager, fallbackSocieties, handleAuthFailure]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -180,11 +179,12 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   ) => {
     setErrorMsg('');
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch(
         `/api/manager/listings/${encodeURIComponent(listing.id)}/moderate`,
         {
           method: 'POST',
-          headers: authHeaders,
+          headers,
           body: JSON.stringify({
             status,
             rejectionTags: tags,
@@ -222,9 +222,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const handleDeleteListing = async (listing: PropertyListing) => {
     setErrorMsg('');
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch(`/api/manager/listings/${encodeURIComponent(listing.id)}`, {
         method: 'DELETE',
-        headers: authHeaders,
+        headers,
       });
       const data = await parseApiJson(res);
       if (!res.ok) {
@@ -314,7 +315,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 {society?.name || activeManager?.societyName} — Manager Workspace
               </h1>
               <p className="text-xs text-white/75">
-                {activeManager?.fullName} ({activeManager?.phoneNumber}) · Scoped Exclusively to Assigned Society
+                {activeManager?.fullName} ({activeManager?.email}) · Scoped Exclusively to Assigned Society
               </p>
             </div>
           </div>
@@ -707,7 +708,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             {activeTab === 'society' && society && (
               <ManagerSocietyEditor
                 society={society}
-                authHeaders={authHeaders}
+                getAuthHeaders={getAuthHeaders}
                 onAuthFailure={handleAuthFailure}
                 onSaved={async (updated) => {
                   setSociety(updated);
@@ -876,7 +877,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         <ManagerListingModal
           society={society}
           existing={editingListing}
-          authHeaders={authHeaders}
+          getAuthHeaders={getAuthHeaders}
           onAuthFailure={handleAuthFailure}
           onClose={() => {
             setCreatingListing(false);
@@ -937,10 +938,10 @@ const BreakdownCard: React.FC<{title: string; data: Record<string, number>; tota
 
 const ManagerSocietyEditor: React.FC<{
   society: HousingSociety;
-  authHeaders: Record<string, string>;
+  getAuthHeaders: () => Promise<Record<string, string>>;
   onAuthFailure: (status: number, message?: string) => boolean;
   onSaved: (updated: HousingSociety) => Promise<void>;
-}> = ({society, authHeaders, onAuthFailure, onSaved}) => {
+}> = ({society, getAuthHeaders, onAuthFailure, onSaved}) => {
   const [name, setName] = useState(society.name);
   const [city, setCity] = useState(society.city);
   const [description, setDescription] = useState(society.description);
@@ -1010,9 +1011,10 @@ const ManagerSocietyEditor: React.FC<{
 
     setSaving(true);
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/manager/society', {
         method: 'PUT',
-        headers: authHeaders,
+        headers,
         body: JSON.stringify({
           id: society.id,
           name: name.trim(),
@@ -1256,11 +1258,11 @@ const ManagerSocietyEditor: React.FC<{
 const ManagerListingModal: React.FC<{
   society: HousingSociety;
   existing: PropertyListing | null;
-  authHeaders: Record<string, string>;
+  getAuthHeaders: () => Promise<Record<string, string>>;
   onAuthFailure: (status: number, message?: string) => boolean;
   onClose: () => void;
   onSaved: (listing: PropertyListing, analytics: SocietyAnalytics | null) => Promise<void>;
-}> = ({society, existing, authHeaders, onAuthFailure, onClose, onSaved}) => {
+}> = ({society, existing, getAuthHeaders, onAuthFailure, onClose, onSaved}) => {
   const [purpose, setPurpose] = useState<ListingPurpose>(existing?.purpose || 'SELL');
   const [areaStatus, setAreaStatus] = useState<AreaStatus>(existing?.areaStatus || 'DEVELOPED');
   const [blockName, setBlockName] = useState(
@@ -1339,9 +1341,10 @@ const ManagerListingModal: React.FC<{
         ? `/api/manager/listings/${encodeURIComponent(existing.id)}`
         : '/api/manager/listings';
       const method = existing ? 'PUT' : 'POST';
+      const headers = await getAuthHeaders();
       const res = await fetch(url, {
         method,
-        headers: authHeaders,
+        headers,
         body: JSON.stringify({
           purpose,
           areaStatus,

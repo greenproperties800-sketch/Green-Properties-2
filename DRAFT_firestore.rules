@@ -198,20 +198,20 @@ service cloud.firestore {
 
     function isValidManager(data) {
       return data.keys().hasAll([
-        'id', 'societyId', 'societyName', 'fullName', 'phoneNumber',
-        'isActive', 'credentialsSet', 'createdAt', 'updatedAt'
+        'id', 'societyId', 'societyName', 'fullName', 'email', 'phoneNumber',
+        'isActive', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'id', 'societyId', 'societyName', 'fullName', 'phoneNumber',
-        'isActive', 'credentialsSet', 'createdAt', 'updatedAt'
+        'id', 'societyId', 'societyName', 'fullName', 'email', 'phoneNumber',
+        'isActive', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isValidId(data.societyId) &&
       data.societyName is string && data.societyName.size() >= 2 && data.societyName.size() <= 120 &&
       data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
-      data.phoneNumber is string && data.phoneNumber.size() >= 10 && data.phoneNumber.size() <= 20 &&
+      data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+      data.phoneNumber is string && data.phoneNumber.size() <= 20 &&
       data.isActive is bool &&
-      data.credentialsSet is bool &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }

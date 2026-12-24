@@ -74,6 +74,8 @@ const MainShell: React.FC = () => {
     isAdminFirebase,
     isAdminAuthorized,
     isManagerAuthorized,
+    redirectAdminStatus,
+    redirectManagerStatus,
     redirectAuthError,
     clearRedirectStatus,
     logout,
@@ -174,6 +176,23 @@ const MainShell: React.FC = () => {
   useEffect(() => {
     void loadPublicData();
   }, [loadPublicData]);
+
+  // Complete navigation cleanly after Google redirect fallback returns
+  useEffect(() => {
+    if (redirectAdminStatus === 'authorized' && isAdminAuthorized) {
+      setView('admin');
+      clearRedirectStatus();
+    } else if (redirectManagerStatus === 'authorized' && isManagerAuthorized) {
+      setView('manager');
+      clearRedirectStatus();
+    }
+  }, [
+    redirectAdminStatus,
+    redirectManagerStatus,
+    isAdminAuthorized,
+    isManagerAuthorized,
+    clearRedirectStatus,
+  ]);
 
   // One-time guarded seed when verified Admin first connects to an empty Firestore database
   useEffect(() => {

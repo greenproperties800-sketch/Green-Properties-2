@@ -1,6 +1,5 @@
 import {initializeApp} from 'firebase/app';
 import {
-  FacebookAuthProvider,
   GoogleAuthProvider,
   getAuth,
 } from 'firebase/auth';
@@ -19,8 +18,6 @@ export const storage = getStorage(app);
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({prompt: 'select_account'});
-
-export const facebookProvider = new FacebookAuthProvider();
 
 export const OFFICIAL_ADMIN_EMAIL = 'greenproperties800@gmail.com';
 export const OFFICIAL_ADMIN_RESET_PHONE = '+923008006322';

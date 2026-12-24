@@ -396,9 +396,9 @@ export async function adminSaveManager(
     societyId: manager.societyId,
     societyName: clampStr(manager.societyName, VALIDATION_LIMITS.societyNameMaxLength),
     fullName: clampStr(manager.fullName, VALIDATION_LIMITS.displayNameMaxLength),
-    phoneNumber: clampStr(manager.phoneNumber, VALIDATION_LIMITS.phoneMaxLength),
+    email: clampStr(manager.email.toLowerCase(), VALIDATION_LIMITS.emailMaxLength),
+    phoneNumber: clampStr(manager.phoneNumber || '', VALIDATION_LIMITS.phoneMaxLength),
     isActive: Boolean(manager.isActive),
-    credentialsSet: Boolean(manager.credentialsSet),
     updatedAt: serverTimestamp(),
   };
   try {

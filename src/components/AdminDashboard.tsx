@@ -9,7 +9,6 @@ import {
   Eye,
   ImagePlus,
   LayoutDashboard,
-  Lock,
   MapPin,
   Phone,
   Play,
@@ -135,7 +134,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onCloseAdmin,
   onRefreshPublic,
 }) => {
-  const {firebaseUser, isAdminFirebase, adminBearerToken, clearAdminSession, signInWithGoogle} = useAuth();
+  const {firebaseUser, isAdminFirebase, getIdToken, signInWithGoogle} = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [listings, setListings] = useState<PropertyListing[]>([]);
   const [sellerContacts, setSellerContacts] = useState<Record<string, ListingSellerContact>>({});
@@ -153,12 +152,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Manager management form & modal state
   const [newMgrName, setNewMgrName] = useState('');
+  const [newMgrEmail, setNewMgrEmail] = useState('');
   const [newMgrPhone, setNewMgrPhone] = useState('');
   const [newMgrSocietyId, setNewMgrSocietyId] = useState('');
   const [savingMgr, setSavingMgr] = useState(false);
   const [deleteMgrTarget, setDeleteMgrTarget] = useState<SocietyManager | null>(null);
   const [deletingMgr, setDeletingMgr] = useState(false);
-  const [revokingSessions, setRevokingSessions] = useState(false);
 
   // Audits state
   const [auditFilter, setAuditFilter] = useState<AuditFilterTab>('PENDING');
@@ -189,10 +188,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const syncServerWorkspace = useCallback(
     async (currentListings: PropertyListing[], firestoreManagers: SocietyManager[] | null) => {
-      if (!adminBearerToken) return;
+      if (!isAdminFirebase) return;
+      const token = await getIdToken();
+      if (!token) return;
       const headers = {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminBearerToken}`,
+        Authorization: `Bearer ${token}`,
       };
       try {
         await fetch('/api/admin/marketplace/seed-snapshot', {
@@ -207,8 +208,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             headers,
             body: JSON.stringify({managers: firestoreManagers}),
           });
-          if (syncRes.status === 401) {
-            clearAdminSession();
+          if (syncRes.status === 401 || syncRes.status === 403) {
             return;
           }
           const syncData = await parseApiJson(syncRes);
@@ -217,8 +217,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           }
         } else {
           const mgrRes = await fetch('/api/admin/managers', {headers});
-          if (mgrRes.status === 401) {
-            clearAdminSession();
+          if (mgrRes.status === 401 || mgrRes.status === 403) {
             return;
           }
           const mgrData = await parseApiJson(mgrRes);
@@ -246,7 +245,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         // Ignore in static-only environments
       }
     },
-    [adminBearerToken, societies, clearAdminSession]
+    [isAdminFirebase, getIdToken, societies]
   );
 
   const loadAdminData = useCallback(async () => {
@@ -305,7 +304,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     pendingSyncSocieties.length + pendingSyncListings.length + pendingDeletedIds.length;
 
   const handleSyncPendingToFirestore = async () => {
-    if (!isAdminFirebase || !adminBearerToken) return;
+    if (!isAdminFirebase) return;
+    const token = await getIdToken();
+    if (!token) {
+      setErrorMsg(`Please sign in with Google (${OFFICIAL_ADMIN_EMAIL}) first.`);
+      return;
+    }
     setSyncingPending(true);
     setErrorMsg('');
     try {
@@ -323,7 +327,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminBearerToken}`,
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           societyIds: pendingSyncSocieties.map((s) => s.id),
@@ -345,10 +349,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleAddManager = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    const normalized = normalizePkPhone(newMgrPhone);
-    if (!normalized) {
-      setErrorMsg('Enter a valid Pakistani mobile number (+923XXXXXXXXX or 03XXXXXXXXX).');
+    const normalizedEmail = newMgrEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setErrorMsg('Enter a valid Gmail / Google email address for this manager.');
       return;
+    }
+    let normalizedPhone = '';
+    if (newMgrPhone.trim()) {
+      const parsed = normalizePkPhone(newMgrPhone);
+      if (!parsed) {
+        setErrorMsg('Enter a valid Pakistani contact mobile number (+923XXXXXXXXX or 03XXXXXXXXX), or leave blank.');
+        return;
+      }
+      normalizedPhone = parsed;
     }
     const targetSoc = societies.find((s) => s.id === newMgrSocietyId);
     if (!targetSoc) {
@@ -359,17 +372,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setErrorMsg('Manager full name must be at least 2 characters.');
       return;
     }
+    const token = await getIdToken();
+    if (!token) {
+      setErrorMsg(`Please sign in with Google (${OFFICIAL_ADMIN_EMAIL}) first.`);
+      return;
+    }
     setSavingMgr(true);
     try {
       const res = await fetch('/api/admin/managers', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminBearerToken || ''}`,
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           fullName: newMgrName.trim(),
-          phoneNumber: normalized,
+          email: normalizedEmail,
+          phoneNumber: normalizedPhone,
           societyId: targetSoc.id,
           societyName: targetSoc.name,
         }),
@@ -384,9 +403,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
       setManagers((prev) => [...prev, created].sort((a, b) => a.fullName.localeCompare(b.fullName)));
       setNewMgrName('');
+      setNewMgrEmail('');
       setNewMgrPhone('');
       setBannerMsg(
-        `Registered ${created.fullName} (${created.phoneNumber}) for ${created.societyName}. They can now create their own private login via SMS OTP.`
+        `Registered ${created.fullName} (${created.email}) for ${created.societyName}. They can now sign in via Google / Gmail.`
       );
     } catch (err) {
       setErrorMsg(formatAppError(err, 'Failed to add manager.'));
@@ -397,15 +417,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleUpdateManager = async (
     mgr: SocietyManager,
-    patch: Partial<Pick<SocietyManager, 'isActive' | 'societyId' | 'societyName'>>
+    patch: Partial<Pick<SocietyManager, 'email' | 'isActive' | 'societyId' | 'societyName'>>
   ) => {
     setErrorMsg('');
+    const token = await getIdToken();
+    if (!token) {
+      setErrorMsg(`Please sign in with Google (${OFFICIAL_ADMIN_EMAIL}) first.`);
+      return;
+    }
     try {
       const res = await fetch(`/api/admin/managers/${encodeURIComponent(mgr.id)}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminBearerToken || ''}`,
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(patch),
       });
@@ -420,10 +445,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setManagers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
       setBannerMsg(
         patch.isActive === false
-          ? `Disabled ${updated.fullName} and immediately revoked active sessions.`
+          ? `Disabled ${updated.fullName}. Their Google Manager access is immediately revoked.`
           : patch.isActive === true
           ? `Re-enabled ${updated.fullName}.`
-          : `Reassigned ${updated.fullName} to ${updated.societyName} (old session invalidated).`
+          : `Reassigned ${updated.fullName} to ${updated.societyName}.`
       );
     } catch (err) {
       setErrorMsg(formatAppError(err, 'Failed to update manager.'));
@@ -432,13 +457,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleConfirmDeleteManager = async () => {
     if (!deleteMgrTarget) return;
+    const token = await getIdToken();
+    if (!token) {
+      setErrorMsg(`Please sign in with Google (${OFFICIAL_ADMIN_EMAIL}) first.`);
+      return;
+    }
     setDeletingMgr(true);
     setErrorMsg('');
     try {
       const res = await fetch(`/api/admin/managers/${encodeURIComponent(deleteMgrTarget.id)}`, {
         method: 'DELETE',
         headers: {
-          Authorization: `Bearer ${adminBearerToken || ''}`,
+          Authorization: `Bearer ${token}`,
         },
       });
       if (!res.ok && res.status !== 404) {
@@ -449,7 +479,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         await adminDeleteManager(deleteMgrTarget.id).catch(() => {});
       }
       setManagers((prev) => prev.filter((m) => m.id !== deleteMgrTarget.id));
-      setBannerMsg(`Removed manager ${deleteMgrTarget.fullName} and revoked all access.`);
+      setBannerMsg(`Removed manager ${deleteMgrTarget.fullName} (${deleteMgrTarget.email}) and revoked all access.`);
       setDeleteMgrTarget(null);
     } catch (err) {
       setErrorMsg(formatAppError(err, 'Failed to remove manager.'));
@@ -458,32 +488,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleRevokeAllManagerSessions = async () => {
-    setRevokingSessions(true);
-    setErrorMsg('');
-    try {
-      const res = await fetch('/api/admin/managers/revoke-sessions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${adminBearerToken || ''}`,
-        },
-      });
-      const data = await parseApiJson(res);
-      if (!res.ok) {
-        throw new Error(String(data?.error || 'Could not revoke manager sessions.'));
-      }
-      setBannerMsg(
-        `Force-logged out all active society manager sessions (${Number(data?.revokedCount || 0)} managers).`
-      );
-    } catch (err) {
-      setErrorMsg(formatAppError(err, 'Failed to revoke manager sessions.'));
-    } finally {
-      setRevokingSessions(false);
-    }
-  };
-
   const handleLinkGoogleAdmin = (): Promise<void> => {
-    const authPromise = signInWithGoogle('BUYER', 'admin-link');
+    const authPromise = signInWithGoogle('BUYER', 'admin');
     setErrorMsg('');
     return authPromise
       .then(async ({isAdminEmail, redirected}) => {
@@ -727,8 +733,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="flex items-start gap-2.5 text-xs text-amber-900">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
               <div>
-                <strong>Firebase Firestore Authorization Needed:</strong> You passed the server Admin gate. Link your Google session as{' '}
-                <span className="font-mono">{OFFICIAL_ADMIN_EMAIL}</span> to authorize live Cloud Firestore Admin reads & writes.
+                <strong>Google Admin Sign-In Required:</strong> Sign in with Google using{' '}
+                <span className="font-mono">{OFFICIAL_ADMIN_EMAIL}</span> to authorize live Cloud Firestore Admin reads &amp; writes.
               </div>
             </div>
             <button
@@ -736,7 +742,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onClick={() => void handleLinkGoogleAdmin()}
               className="px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Link Google ({OFFICIAL_ADMIN_EMAIL})
+              Sign in with Google ({OFFICIAL_ADMIN_EMAIL})
             </button>
           </div>
         )}
@@ -1271,51 +1277,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* 4B. ZERO-KNOWLEDGE SOCIETY MANAGERS REGISTRY */}
+        {/* 4B. SOCIETY MANAGERS (GOOGLE / GMAIL ACCESS CONTROL) */}
         {activeTab === 'managers' && (
           <div className="space-y-4">
             <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-bold text-[#111111]">
-                    Society Managers & Zero-Knowledge Access Control
-                  </h2>
-                  <p className="text-xs text-[#5A6558]">
-                    Register manager mobile numbers and assign each manager to a housing society. Managers create their own private username and password via SMS OTP — their login credentials are never stored in view or shown to Master Admin.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={revokingSessions}
-                    onClick={() => void handleRevokeAllManagerSessions()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-400 bg-amber-50 text-amber-900 text-xs font-bold hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5" />
-                    {revokingSessions ? 'Revoking...' : 'Force-Logout All Manager Sessions'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearAdminSession();
-                      onCloseAdmin();
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#1F3B08]/20 bg-[#F5F7F4] text-[#111111] text-xs font-bold hover:bg-[#E7EFE2] cursor-pointer"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    Lock Master Session
-                  </button>
-                </div>
+              <div>
+                <h2 className="text-base font-bold text-[#111111]">
+                  Society Managers (Google / Gmail Access Control)
+                </h2>
+                <p className="text-xs text-[#5A6558]">
+                  Register each manager&apos;s Gmail / Google email and assign them to a housing society. Managers sign in strictly with Google — disabling or removing a manager immediately revokes their server access.
+                </p>
               </div>
 
               <div className="p-3.5 rounded-xl bg-[#0F3A1A]/5 border border-[#1F3B08]/15 text-xs text-[#1F3B08]">
-                <strong>Master Admin Recovery Guarantee:</strong> Master Admin access is strictly locked to SMS OTP on <span className="font-mono font-bold">+923008006322</span>. If your website is ever compromised, open <strong>Admin Panel → Emergency Takeover</strong> to revoke all previous sessions immediately via OTP on +923008006322.
+                <strong>Google-Only Access Policy:</strong> Master Admin access is strictly locked to Google Sign-In with{' '}
+                <span className="font-mono font-bold">{OFFICIAL_ADMIN_EMAIL}</span> (verified email). No passwords, SMS OTPs, or third-party login methods are enabled anywhere on the platform.
               </div>
 
               {/* Add Manager Form */}
               <form
                 onSubmit={handleAddManager}
-                className="p-4 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 grid grid-cols-1 md:grid-cols-4 gap-3 items-end text-xs"
+                className="p-4 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 items-end text-xs"
               >
                 <div>
                   <label className="block font-semibold text-[#111111] mb-1">
@@ -1332,11 +1315,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
                 <div>
                   <label className="block font-semibold text-[#111111] mb-1">
-                    Registered Phone (+92 / 03XX) <span className="text-red-600">*</span>
+                    Registered Gmail / Google Email <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={newMgrEmail}
+                    onChange={(e) => setNewMgrEmail(e.target.value)}
+                    placeholder="manager@gmail.com"
+                    className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#111111] mb-1">
+                    Contact Phone (Optional)
                   </label>
                   <input
                     type="tel"
-                    required
                     value={newMgrPhone}
                     onChange={(e) => setNewMgrPhone(e.target.value)}
                     placeholder="03001234567"
@@ -1373,7 +1368,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               {managers.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[#5A6558] border border-dashed border-[#1F3B08]/20 rounded-xl">
-                  No society managers registered yet. Add a manager&apos;s name, mobile number, and assigned housing society above.
+                  No society managers registered yet. Add a manager&apos;s name, Gmail / Google email, and assigned housing society above.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1385,35 +1380,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h3 className="text-sm font-bold text-[#111111]">{mgr.fullName}</h3>
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`px-2 py-0.5 rounded font-bold text-[10px] ${
-                                mgr.isActive
-                                  ? 'bg-[#6BB11E]/20 text-[#1F3B08]'
-                                  : 'bg-red-100 text-red-800'
-                              }`}
-                            >
-                              {mgr.isActive ? 'ACTIVE' : 'SUSPENDED'}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
-                                mgr.credentialsSet
-                                  ? 'bg-[#1F3B08]/10 text-[#1F3B08]'
-                                  : 'bg-amber-100 text-amber-900'
-                              }`}
-                            >
-                              {mgr.credentialsSet ? 'Credentials Created (Private)' : 'Awaiting OTP Setup'}
-                            </span>
-                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                              mgr.isActive
+                                ? 'bg-[#6BB11E]/20 text-[#1F3B08]'
+                                : 'bg-red-100 text-red-800'
+                            }`}
+                          >
+                            {mgr.isActive ? 'ACTIVE' : 'SUSPENDED'}
+                          </span>
                         </div>
                         <div className="font-mono text-[#1F3B08] font-semibold">
-                          {mgr.phoneNumber}
+                          {mgr.email || 'Missing Gmail — please remove & re-add'}
                         </div>
+                        {mgr.phoneNumber && (
+                          <div className="font-mono text-[#5A6558] text-[11px]">
+                            Contact: {mgr.phoneNumber}
+                          </div>
+                        )}
                         <div className="text-[#5A6558]">
                           Assigned Society: <strong className="text-[#111111]">{mgr.societyName}</strong>
                         </div>
                         <div className="text-[11px] text-[#5A6558] italic">
-                          Manager username &amp; password are strictly private (hashed on server).
+                          Signs in strictly with Google using the registered Gmail address above.
                         </div>
                       </div>
 
@@ -1873,8 +1862,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="p-5 space-y-4 text-xs text-[#111111]">
               <p className="leading-relaxed text-[#5A6558]">
                 Remove <strong className="text-[#111111]">{deleteMgrTarget.fullName}</strong> (
-                <span className="font-mono">{deleteMgrTarget.phoneNumber}</span>) from{' '}
-                <strong className="text-[#111111]">{deleteMgrTarget.societyName}</strong>? Their active sessions and credentials will be deleted immediately.
+                <span className="font-mono">{deleteMgrTarget.email}</span>) from{' '}
+                <strong className="text-[#111111]">{deleteMgrTarget.societyName}</strong>? Their Google Manager access will be revoked immediately.
               </p>
               <div className="flex justify-end gap-2">
                 <button

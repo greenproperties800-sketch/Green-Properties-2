@@ -13,13 +13,23 @@ const __dirname = path.dirname(__filename);
 
 const OFFICIAL_ADMIN_EMAIL = 'greenproperties800@gmail.com';
 const OFFICIAL_ADMIN_PHONE = '+923008006322';
-const SESSION_SECRET =
-  process.env.ADMIN_SESSION_SECRET && process.env.ADMIN_SESSION_SECRET.trim().length >= 16
-    ? process.env.ADMIN_SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
+
+// Load public Firebase Web API key from firebase-applet-config.json to verify Google/Firebase ID tokens
+let firebaseWebApiKey = '';
+try {
+  const cfgPath = path.join(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {apiKey?: string};
+    if (typeof parsed.apiKey === 'string') {
+      firebaseWebApiKey = parsed.apiKey.trim();
+    }
+  }
+} catch {
+  firebaseWebApiKey = '';
+}
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
-const VALID_USERNAME_RE = /^[a-zA-Z0-9._-]{4,32}$/;
+const VALID_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const VALID_AUTHORITIES = new Set([
   'LDA Approved',
   'RDA Approved',
@@ -37,31 +47,15 @@ const VALID_REJECTION_TAGS = new Set([
   'DUPLICATE_SUBMISSION',
 ]);
 
-interface OtpRecord {
-  hash: string;
-  salt: string;
-  expiresAt: number;
-  attempts: number;
-  lastSentAt: number;
-}
-
 interface ManagerRegistryRecord {
   id: string;
   societyId: string;
   societyName: string;
   fullName: string;
+  email: string;
   phoneNumber: string;
   isActive: boolean;
-  credentialsSet: boolean;
-  tokenVersion: number;
   createdAt: string;
-  updatedAt: string;
-}
-
-interface ManagerCredentialRecord {
-  username: string;
-  salt: string;
-  derivedKey: string;
   updatedAt: string;
 }
 
@@ -120,45 +114,42 @@ interface ListingSnapshotRecord {
   updatedAt?: string;
 }
 
+interface VerifiedGoogleUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  displayName: string;
+}
+
 interface AuthenticatedRequest extends Request {
-  masterAdmin?: {phoneNumber: string; tokenVersion: number};
+  googleUser?: VerifiedGoogleUser;
   manager?: ManagerRegistryRecord;
 }
 
 // --- Authoritative Server State ---
-let masterTokenVersion = 1;
-
-const phoneOtpStore = new Map<string, OtpRecord>();
-const masterOtpStore = new Map<string, OtpRecord>();
-const masterRecoveryOtpStore = new Map<string, OtpRecord>();
-const managerOtpStore = new Map<string, OtpRecord>();
-
-// Manager registry (safe metadata) + isolated credential vault (never exposed to Master Admin)
 const managerRegistry = new Map<string, ManagerRegistryRecord>();
-const managerPhoneIndex = new Map<string, string>();
-const managerCredentials = new Map<string, ManagerCredentialRecord>();
-const managerUsernameIndex = new Map<string, string>();
+const managerEmailIndex = new Map<string, string>();
 
-// Server-side society & listing workspace state (supports real-time Manager operations & public sync)
 const societyStore = new Map<string, SocietySnapshotRecord>();
 const listingStore = new Map<string, ListingSnapshotRecord>();
 const deletedListingIds = new Set<string>();
 const pendingMasterSyncSocieties = new Set<string>();
 const pendingMasterSyncListings = new Set<string>();
 
-function normalizePkPhone(raw: unknown): string | null {
+function normalizeEmail(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || cleaned.length > 160 || !VALID_EMAIL_RE.test(cleaned)) return null;
+  return cleaned;
+}
+
+function normalizePkPhone(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
   const cleaned = raw.replace(/[\s\-()]/g, '').trim();
-  if (/^\+923\d{9}$/.test(cleaned)) {
-    return cleaned;
-  }
-  if (/^923\d{9}$/.test(cleaned)) {
-    return `+${cleaned}`;
-  }
-  if (/^03\d{9}$/.test(cleaned)) {
-    return `+92${cleaned.slice(1)}`;
-  }
-  return null;
+  if (/^\+923\d{9}$/.test(cleaned)) return cleaned;
+  if (/^923\d{9}$/.test(cleaned)) return `+${cleaned}`;
+  if (/^03\d{9}$/.test(cleaned)) return `+92${cleaned.slice(1)}`;
+  return cleaned.slice(0, 20);
 }
 
 function clampString(val: unknown, max: number): string {
@@ -213,211 +204,113 @@ function sanitizeStringArray(val: unknown, maxItems = 40, maxLen = 80): string[]
   return out;
 }
 
-function hashOtp(code: string, salt: string): string {
-  return crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
-}
-
-function verifyOtpRecord(
-  store: Map<string, OtpRecord>,
-  key: string,
-  code: string
-): {ok: boolean; error?: string} {
-  const record = store.get(key);
-  if (!record) {
-    return {ok: false, error: 'No active verification code found. Please request a new OTP.'};
-  }
-  if (Date.now() > record.expiresAt) {
-    store.delete(key);
-    return {ok: false, error: 'Verification code has expired. Please request a new OTP.'};
-  }
-  if (record.attempts >= 5) {
-    store.delete(key);
-    return {ok: false, error: 'Too many invalid attempts. Please request a new OTP.'};
-  }
-  record.attempts += 1;
-  const candidate = hashOtp(code.trim(), record.salt);
-  const a = Buffer.from(candidate, 'hex');
-  const b = Buffer.from(record.hash, 'hex');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return {ok: false, error: 'Invalid 6-digit verification code.'};
-  }
-  store.delete(key);
-  return {ok: true};
-}
-
-function issueOtp(
-  store: Map<string, OtpRecord>,
-  key: string
-): {ok: boolean; code?: string; error?: string} {
-  const existing = store.get(key);
-  if (existing && Date.now() - existing.lastSentAt < 20000) {
-    return {ok: false, error: 'Please wait 20 seconds before requesting another OTP.'};
-  }
-  const code = String(crypto.randomInt(100000, 999999));
-  const salt = crypto.randomBytes(16).toString('hex');
-  store.set(key, {
-    hash: hashOtp(code, salt),
-    salt,
-    expiresAt: Date.now() + 5 * 60 * 1000,
-    attempts: 0,
-    lastSentAt: Date.now(),
-  });
-  return {ok: true, code};
-}
-
-function isSafeWebhookUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '169.254.169.254' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-      host.endsWith('.local') ||
-      host === '::1'
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function deliverSmsOtp(
-  phoneNumber: string,
-  code: string,
-  purposeLabel: string
-): Promise<{deliveryMode: 'sms' | 'preview'; previewCode?: string}> {
-  const webhookUrl = process.env.SMS_WEBHOOK_URL?.trim() || '';
-  const apiKey = process.env.SMS_API_KEY?.trim() || '';
-  if (webhookUrl && isSafeWebhookUrl(webhookUrl)) {
-    try {
-      const headers: Record<string, string> = {'Content-Type': 'application/json'};
-      if (apiKey) {
-        headers.Authorization = `Bearer ${apiKey}`;
-      }
-      const resp = await fetch(webhookUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          to: phoneNumber,
-          message: `GREEN PROPERTIES ${purposeLabel} OTP: ${code}. Valid for 5 minutes. Never share this code.`,
-        }),
-      });
-      if (resp.ok) {
-        return {deliveryMode: 'sms'};
-      }
-    } catch {
-      // Fall through to preview mode if gateway unavailable
-    }
-  }
-  return {deliveryMode: 'preview', previewCode: code};
-}
-
-function hashPassword(password: string): {salt: string; derivedKey: string} {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derivedKey = crypto.scryptSync(password, salt, 64).toString('hex');
-  return {salt, derivedKey};
-}
-
-function verifyScryptPassword(password: string, salt: string, derivedKeyHex: string): boolean {
-  const derived = crypto.scryptSync(password, salt, 64);
-  const stored = Buffer.from(derivedKeyHex, 'hex');
-  return derived.length === stored.length && crypto.timingSafeEqual(derived, stored);
-}
-
-function signToken(payload: Record<string, unknown>): string {
-  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  return `${encoded}.${sig}`;
-}
-
-function verifyToken(token: string): Record<string, unknown> | null {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [encoded, sig] = parts;
-  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Record<
-      string,
-      unknown
-    >;
-    if (typeof parsed.exp === 'number' && Date.now() > parsed.exp) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 function getBearerToken(req: Request): string {
   const authHeader = req.headers.authorization || '';
   return authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 }
 
-function requireMasterAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const token = getBearerToken(req);
-  const decoded = token ? verifyToken(token) : null;
-  if (
-    !decoded ||
-    decoded.role !== 'MASTER_ADMIN' ||
-    decoded.phoneNumber !== OFFICIAL_ADMIN_PHONE ||
-    decoded.v !== masterTokenVersion
-  ) {
+/**
+ * Authoritatively verifies a Firebase Google ID token via Google Identity Toolkit
+ * (works on all Firebase tiers with zero IAM / service account keys needed).
+ */
+async function verifyFirebaseGoogleToken(req: Request): Promise<VerifiedGoogleUser | null> {
+  const idToken = getBearerToken(req);
+  if (!idToken || !firebaseWebApiKey) return null;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseWebApiKey)}`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({idToken}),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        displayName?: string;
+        disabled?: boolean;
+        providerUserInfo?: Array<{providerId?: string}>;
+      }>;
+    };
+    const user = data.users?.[0];
+    if (!user || user.disabled || !user.localId || !user.email) return null;
+    const email = user.email.trim().toLowerCase();
+    const isGoogleProvider = Boolean(
+      user.providerUserInfo?.some((p) => p.providerId === 'google.com')
+    );
+    if (!isGoogleProvider || !user.emailVerified) return null;
+    return {
+      uid: user.localId,
+      email,
+      emailVerified: true,
+      displayName: user.displayName || email.split('@')[0],
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function requireMasterAdmin(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const googleUser = await verifyFirebaseGoogleToken(req);
+  if (!googleUser) {
     res.status(401).json({
-      error: `Master Admin SMS OTP session expired or revoked. Verify via ${OFFICIAL_ADMIN_PHONE} to continue.`,
+      error: `Google/Gmail Sign-In required. Sign in with ${OFFICIAL_ADMIN_EMAIL}.`,
     });
     return;
   }
-  req.masterAdmin = {
-    phoneNumber: OFFICIAL_ADMIN_PHONE,
-    tokenVersion: masterTokenVersion,
-  };
+  if (googleUser.email !== OFFICIAL_ADMIN_EMAIL || !googleUser.emailVerified) {
+    res.status(403).json({
+      error: `Access denied. Admin Panel is strictly locked to ${OFFICIAL_ADMIN_EMAIL}.`,
+    });
+    return;
+  }
+  req.googleUser = googleUser;
   next();
 }
 
-function requireSocietyManager(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const token = getBearerToken(req);
-  const decoded = token ? verifyToken(token) : null;
-  if (!decoded || decoded.role !== 'MANAGER' || typeof decoded.managerId !== 'string') {
-    res.status(401).json({error: 'Manager authentication required.'});
+async function requireSocietyManager(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const googleUser = await verifyFirebaseGoogleToken(req);
+  if (!googleUser) {
+    res.status(401).json({
+      error: 'Please sign in with your registered Google / Gmail account.',
+    });
     return;
   }
-  const manager = managerRegistry.get(decoded.managerId);
+  const managerId = managerEmailIndex.get(googleUser.email);
+  const manager = managerId ? managerRegistry.get(managerId) : null;
   if (!manager || !manager.isActive) {
     res.status(403).json({
-      error: 'Your manager access has been revoked or deactivated by the Master Admin.',
+      error:
+        'This Gmail account is not registered as an active Housing Society Manager. Ask the Master Admin to add your Gmail under Managers.',
     });
     return;
   }
-  if (decoded.v !== manager.tokenVersion || decoded.societyId !== manager.societyId) {
-    res.status(401).json({
-      error: 'Your manager session has expired or your assignment changed. Please sign in again.',
-    });
-    return;
-  }
+  req.googleUser = googleUser;
   req.manager = manager;
   next();
 }
 
-// Strict zero-knowledge projection: NEVER exposes username, salt, or password hash!
-function toPublicAdminManager(m: ManagerRegistryRecord) {
+function toPublicManager(m: ManagerRegistryRecord) {
   return {
     id: m.id,
     societyId: m.societyId,
     societyName: m.societyName,
     fullName: m.fullName,
+    email: m.email,
     phoneNumber: m.phoneNumber,
     isActive: m.isActive,
-    credentialsSet: m.credentialsSet,
     createdAt: m.createdAt,
     updatedAt: m.updatedAt,
   };
@@ -586,12 +479,7 @@ function sanitizeIncomingListing(
 function removeManagerFromMemory(managerId: string): boolean {
   const existing = managerRegistry.get(managerId);
   if (!existing) return false;
-  managerPhoneIndex.delete(existing.phoneNumber);
-  const creds = managerCredentials.get(managerId);
-  if (creds) {
-    managerUsernameIndex.delete(creds.username);
-    managerCredentials.delete(managerId);
-  }
+  managerEmailIndex.delete(existing.email);
   managerRegistry.delete(managerId);
   return true;
 }
@@ -602,215 +490,35 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({limit: '4mb'}));
 
-  // --- +92 Mobile OTP Verification Routes (Public Users) ---
-  app.post('/api/auth/phone/send-otp', async (req, res) => {
-    const normalized = normalizePkPhone(req.body?.phoneNumber);
-    if (!normalized) {
-      res
-        .status(400)
-        .json({error: 'Enter a valid Pakistani mobile number (+923XXXXXXXXX or 03XXXXXXXXX).'});
-      return;
-    }
-    const issued = issueOtp(phoneOtpStore, normalized);
-    if (!issued.ok || !issued.code) {
-      res.status(429).json({error: issued.error});
-      return;
-    }
-    const delivery = await deliverSmsOtp(normalized, issued.code, 'Verification');
-    res.json({
-      sent: true,
-      phoneNumber: normalized,
-      ...delivery,
-    });
-  });
-
-  app.post('/api/auth/phone/verify-otp', (req, res) => {
-    const normalized = normalizePkPhone(req.body?.phoneNumber);
-    const code = typeof req.body?.code === 'string' ? req.body.code : '';
-    if (!normalized) {
-      res.status(400).json({error: 'Invalid Pakistani mobile number.'});
-      return;
-    }
-    if (!/^\d{6}$/.test(code.trim())) {
-      res.status(400).json({error: 'Enter the 6-digit SMS verification code.'});
-      return;
-    }
-    const check = verifyOtpRecord(phoneOtpStore, normalized, code);
-    if (!check.ok) {
-      res.status(400).json({error: check.error});
-      return;
-    }
-    const proof = signToken({
-      type: 'phone_verified',
-      phoneNumber: normalized,
-      exp: Date.now() + 15 * 60 * 1000,
-    });
-    res.json({verified: true, phoneNumber: normalized, proof});
-  });
-
-  // --- Master Admin Status & Strictly SMS-OTP-Only Access (+923008006322) ---
+  // --- Admin Auth Status (Google / Gmail Sign-In ONLY) ---
   app.get('/api/admin/status', (_req, res) => {
     res.json({
       officialEmail: OFFICIAL_ADMIN_EMAIL,
-      masterPhoneMasked: '+92 300 ***6322',
-      otpOnly: true,
-      smsGatewayConfigured: Boolean(process.env.SMS_WEBHOOK_URL?.trim()),
+      googleOnly: true,
     });
   });
 
-  app.post('/api/admin/master/send-otp', async (req, res) => {
-    const normalized = normalizePkPhone(req.body?.phoneNumber);
-    if (normalized !== OFFICIAL_ADMIN_PHONE) {
-      res.status(403).json({
-        error: `Master Admin access is strictly restricted to SMS OTP on ${OFFICIAL_ADMIN_PHONE} (03008006322). All other numbers are rejected.`,
-      });
-      return;
-    }
-    const issued = issueOtp(masterOtpStore, OFFICIAL_ADMIN_PHONE);
-    if (!issued.ok || !issued.code) {
-      res.status(429).json({error: issued.error});
-      return;
-    }
-    const delivery = await deliverSmsOtp(OFFICIAL_ADMIN_PHONE, issued.code, 'Master Admin Login');
-    res.json({
-      sent: true,
-      phoneMasked: '+92 300 ***6322',
-      ...delivery,
-    });
-  });
-
-  app.post('/api/admin/master/verify-otp', (req, res) => {
-    const normalized = normalizePkPhone(req.body?.phoneNumber);
-    const otp = typeof req.body?.otp === 'string' ? req.body.otp : '';
-    if (normalized !== OFFICIAL_ADMIN_PHONE) {
-      res.status(403).json({
-        error: `Master Admin access is strictly locked to ${OFFICIAL_ADMIN_PHONE}.`,
-      });
-      return;
-    }
-    if (!/^\d{6}$/.test(otp.trim())) {
-      res.status(400).json({error: 'Enter the 6-digit SMS OTP.'});
-      return;
-    }
-    const check = verifyOtpRecord(masterOtpStore, OFFICIAL_ADMIN_PHONE, otp);
-    if (!check.ok) {
-      res.status(401).json({error: check.error});
-      return;
-    }
-    const adminToken = signToken({
-      role: 'MASTER_ADMIN',
-      phoneNumber: OFFICIAL_ADMIN_PHONE,
-      v: masterTokenVersion,
-      exp: Date.now() + 8 * 60 * 60 * 1000,
-    });
-    res.json({
-      authenticated: true,
-      role: 'MASTER_ADMIN',
-      phoneNumber: OFFICIAL_ADMIN_PHONE,
-      adminToken,
-    });
-  });
-
-  // --- Emergency Takeover / Hack Recovery (Strictly +923008006322 SMS OTP) ---
-  app.post('/api/admin/master/recover-send-otp', async (req, res) => {
-    const normalized = normalizePkPhone(req.body?.phoneNumber);
-    if (normalized !== OFFICIAL_ADMIN_PHONE) {
-      res.status(403).json({
-        error: `Emergency takeover recovery is strictly restricted to ${OFFICIAL_ADMIN_PHONE} (03008006322).`,
-      });
-      return;
-    }
-    const issued = issueOtp(masterRecoveryOtpStore, OFFICIAL_ADMIN_PHONE);
-    if (!issued.ok || !issued.code) {
-      res.status(429).json({error: issued.error});
-      return;
-    }
-    const delivery = await deliverSmsOtp(OFFICIAL_ADMIN_PHONE, issued.code, 'Emergency Recovery');
-    res.json({
-      sent: true,
-      phoneMasked: '+92 300 ***6322',
-      ...delivery,
-    });
-  });
-
-  app.post('/api/admin/master/recover-confirm', (req, res) => {
-    const normalized = normalizePkPhone(req.body?.phoneNumber);
-    const otp = typeof req.body?.otp === 'string' ? req.body.otp : '';
-    const revokeAllManagers = Boolean(req.body?.revokeAllManagers);
-
-    if (normalized !== OFFICIAL_ADMIN_PHONE) {
-      res.status(403).json({
-        error: `Emergency recovery is strictly locked to ${OFFICIAL_ADMIN_PHONE}.`,
-      });
-      return;
-    }
-    if (!/^\d{6}$/.test(otp.trim())) {
-      res.status(400).json({error: 'Enter the 6-digit emergency recovery OTP.'});
-      return;
-    }
-    const check = verifyOtpRecord(masterRecoveryOtpStore, OFFICIAL_ADMIN_PHONE, otp);
-    if (!check.ok) {
-      res.status(401).json({error: check.error});
-      return;
-    }
-
-    // Immediately invalidate EVERY previously issued Master Admin token
-    masterTokenVersion += 1;
-
-    let revokedManagerSessions = 0;
-    if (revokeAllManagers) {
-      for (const m of managerRegistry.values()) {
-        m.tokenVersion += 1;
-        m.updatedAt = new Date().toISOString();
-        revokedManagerSessions += 1;
-      }
-    }
-
-    const adminToken = signToken({
-      role: 'MASTER_ADMIN',
-      phoneNumber: OFFICIAL_ADMIN_PHONE,
-      v: masterTokenVersion,
-      exp: Date.now() + 8 * 60 * 60 * 1000,
-    });
-    res.json({
-      recovered: true,
-      revokedAllPreviousMasterSessions: true,
-      revokedManagerSessions,
-      adminToken,
-    });
-  });
-
-  app.post('/api/admin/verify-token', (req, res) => {
-    const token = getBearerToken(req);
-    const decoded = token ? verifyToken(token) : null;
-    if (
-      !decoded ||
-      decoded.role !== 'MASTER_ADMIN' ||
-      decoded.phoneNumber !== OFFICIAL_ADMIN_PHONE ||
-      decoded.v !== masterTokenVersion
-    ) {
-      res.status(401).json({valid: false});
-      return;
-    }
-    res.json({valid: true, role: 'MASTER_ADMIN', phoneNumber: OFFICIAL_ADMIN_PHONE});
-  });
-
-  // Disabled legacy password/email bypass endpoints
-  const masterOtpOnlyError = (_req: Request, res: Response) => {
+  // Explicitly disable all non-Google login routes
+  const googleOnlyGone = (_req: Request, res: Response) => {
     res.status(410).json({
-      error: `Master Admin panel access is strictly via SMS OTP on ${OFFICIAL_ADMIN_PHONE}.`,
+      error: 'Only Google / Gmail Sign-In is enabled for GREEN Properties.',
     });
   };
-  app.post('/api/admin/bootstrap', masterOtpOnlyError);
-  app.post('/api/admin/send-email-otp', masterOtpOnlyError);
-  app.post('/api/admin/verify-login', masterOtpOnlyError);
-  app.post('/api/admin/reset-send-otp', masterOtpOnlyError);
-  app.post('/api/admin/reset-confirm', masterOtpOnlyError);
+  app.all('/api/auth/phone/*', googleOnlyGone);
+  app.all('/api/admin/master/*', googleOnlyGone);
+  app.post('/api/admin/bootstrap', googleOnlyGone);
+  app.post('/api/admin/send-email-otp', googleOnlyGone);
+  app.post('/api/admin/verify-login', googleOnlyGone);
+  app.post('/api/admin/reset-send-otp', googleOnlyGone);
+  app.post('/api/admin/reset-confirm', googleOnlyGone);
+  app.all('/api/manager/setup/*', googleOnlyGone);
+  app.all('/api/manager/login/*', googleOnlyGone);
+  app.post('/api/manager/login-password', googleOnlyGone);
 
-  // --- Master Admin: Zero-Knowledge Manager Management ---
+  // --- Master Admin: Manager Registry (Registered by Gmail Address) ---
   app.get('/api/admin/managers', requireMasterAdmin, (_req, res) => {
     const list = Array.from(managerRegistry.values())
-      .map(toPublicAdminManager)
+      .map(toPublicManager)
       .sort((a, b) => a.fullName.localeCompare(b.fullName));
     res.json({managers: list});
   });
@@ -825,56 +533,53 @@ async function startServer() {
       const societyId = clampString(r.societyId, 128);
       const societyName = clampString(r.societyName, 120);
       const fullName = clampString(r.fullName, 100);
-      const phone = normalizePkPhone(r.phoneNumber);
-      if (!VALID_ID_RE.test(id) || !VALID_ID_RE.test(societyId) || fullName.length < 2 || !phone) {
+      const email = normalizeEmail(r.email);
+      const phoneNumber = normalizePkPhone(r.phoneNumber);
+      if (!VALID_ID_RE.test(id) || !VALID_ID_RE.test(societyId) || fullName.length < 2 || !email) {
         continue;
       }
       const existing = managerRegistry.get(id);
       if (existing) {
-        if (existing.phoneNumber !== phone) {
-          managerPhoneIndex.delete(existing.phoneNumber);
-          existing.tokenVersion += 1;
-        }
-        if (existing.societyId !== societyId || existing.isActive !== (r.isActive !== false)) {
-          existing.tokenVersion += 1;
+        if (existing.email !== email) {
+          managerEmailIndex.delete(existing.email);
         }
         existing.societyId = societyId;
         existing.societyName = societyName || existing.societyName;
         existing.fullName = fullName;
-        existing.phoneNumber = phone;
+        existing.email = email;
+        existing.phoneNumber = phoneNumber;
         existing.isActive = r.isActive !== false;
         existing.updatedAt = new Date().toISOString();
-        managerPhoneIndex.set(phone, id);
+        managerEmailIndex.set(email, id);
       } else {
+        const emailOwner = managerEmailIndex.get(email);
+        if (emailOwner && emailOwner !== id) continue;
         const now = new Date().toISOString();
-        // Avoid conflicting duplicate phone assignment
-        const phoneOwner = managerPhoneIndex.get(phone);
-        if (phoneOwner && phoneOwner !== id) continue;
         managerRegistry.set(id, {
           id,
           societyId,
           societyName,
           fullName,
-          phoneNumber: phone,
+          email,
+          phoneNumber,
           isActive: r.isActive !== false,
-          credentialsSet: Boolean(managerCredentials.has(id)),
-          tokenVersion: 1,
           createdAt: now,
           updatedAt: now,
         });
-        managerPhoneIndex.set(phone, id);
+        managerEmailIndex.set(email, id);
       }
       synced += 1;
     }
     res.json({
       synced,
-      managers: Array.from(managerRegistry.values()).map(toPublicAdminManager),
+      managers: Array.from(managerRegistry.values()).map(toPublicManager),
     });
   });
 
   app.post('/api/admin/managers', requireMasterAdmin, (req, res) => {
     const fullName = clampString(req.body?.fullName, 100);
-    const phone = normalizePkPhone(req.body?.phoneNumber);
+    const email = normalizeEmail(req.body?.email);
+    const phoneNumber = normalizePkPhone(req.body?.phoneNumber);
     const societyId = clampString(req.body?.societyId, 128);
     const societyName = clampString(req.body?.societyName, 120);
     const rawId = typeof req.body?.id === 'string' && VALID_ID_RE.test(req.body.id) ? req.body.id : '';
@@ -883,21 +588,20 @@ async function startServer() {
       res.status(400).json({error: 'Manager full name must be at least 2 characters.'});
       return;
     }
-    if (!phone) {
-      res.status(400).json({error: 'Enter a valid Pakistani mobile number (+923XXXXXXXXX or 03XXXXXXXXX).'});
+    if (!email) {
+      res.status(400).json({error: 'Enter a valid Gmail / Google email address.'});
       return;
     }
-    if (phone === OFFICIAL_ADMIN_PHONE) {
-      res.status(400).json({error: 'Master Admin phone number cannot be assigned as a society manager.'});
+    if (email === OFFICIAL_ADMIN_EMAIL) {
+      res.status(400).json({error: 'The Master Admin Gmail cannot be assigned as a society manager.'});
       return;
     }
     if (!VALID_ID_RE.test(societyId) || societyName.length < 2) {
       res.status(400).json({error: 'Select a valid housing society to assign to this manager.'});
       return;
     }
-    const existingByPhone = managerPhoneIndex.get(phone);
-    if (existingByPhone) {
-      res.status(409).json({error: 'This mobile number is already registered to another manager.'});
+    if (managerEmailIndex.get(email)) {
+      res.status(409).json({error: 'This Gmail address is already registered to another manager.'});
       return;
     }
 
@@ -908,16 +612,15 @@ async function startServer() {
       societyId,
       societyName,
       fullName,
-      phoneNumber: phone,
+      email,
+      phoneNumber,
       isActive: true,
-      credentialsSet: false,
-      tokenVersion: 1,
       createdAt: now,
       updatedAt: now,
     };
     managerRegistry.set(id, record);
-    managerPhoneIndex.set(phone, id);
-    res.status(201).json({manager: toPublicAdminManager(record)});
+    managerEmailIndex.set(email, id);
+    res.status(201).json({manager: toPublicManager(record)});
   });
 
   app.patch('/api/admin/managers/:id', requireMasterAdmin, (req, res) => {
@@ -927,49 +630,44 @@ async function startServer() {
       res.status(404).json({error: 'Manager not found.'});
       return;
     }
-
     if (typeof req.body?.fullName === 'string' && req.body.fullName.trim().length >= 2) {
       existing.fullName = clampString(req.body.fullName, 100);
     }
-
-    if (typeof req.body?.phoneNumber === 'string') {
-      const nextPhone = normalizePkPhone(req.body.phoneNumber);
-      if (!nextPhone) {
-        res.status(400).json({error: 'Invalid Pakistani mobile number.'});
+    if (typeof req.body?.email === 'string') {
+      const nextEmail = normalizeEmail(req.body.email);
+      if (!nextEmail) {
+        res.status(400).json({error: 'Invalid Gmail / Google email address.'});
         return;
       }
-      if (nextPhone === OFFICIAL_ADMIN_PHONE) {
-        res.status(400).json({error: 'Master Admin phone number cannot be assigned to a manager.'});
+      if (nextEmail === OFFICIAL_ADMIN_EMAIL) {
+        res.status(400).json({error: 'The Master Admin Gmail cannot be assigned to a manager.'});
         return;
       }
-      const conflictId = managerPhoneIndex.get(nextPhone);
+      const conflictId = managerEmailIndex.get(nextEmail);
       if (conflictId && conflictId !== id) {
-        res.status(409).json({error: 'Another manager is already registered with this phone number.'});
+        res.status(409).json({error: 'Another manager is already registered with this Gmail.'});
         return;
       }
-      if (nextPhone !== existing.phoneNumber) {
-        managerPhoneIndex.delete(existing.phoneNumber);
-        existing.phoneNumber = nextPhone;
-        managerPhoneIndex.set(nextPhone, id);
-        existing.tokenVersion += 1;
+      if (nextEmail !== existing.email) {
+        managerEmailIndex.delete(existing.email);
+        existing.email = nextEmail;
+        managerEmailIndex.set(nextEmail, id);
       }
     }
-
+    if (typeof req.body?.phoneNumber === 'string') {
+      existing.phoneNumber = normalizePkPhone(req.body.phoneNumber);
+    }
     if (typeof req.body?.societyId === 'string' && VALID_ID_RE.test(req.body.societyId)) {
-      if (req.body.societyId !== existing.societyId) {
-        existing.societyId = req.body.societyId;
-        existing.tokenVersion += 1;
-      }
+      existing.societyId = req.body.societyId;
     }
     if (typeof req.body?.societyName === 'string' && req.body.societyName.trim().length >= 2) {
       existing.societyName = clampString(req.body.societyName, 120);
     }
-    if (typeof req.body?.isActive === 'boolean' && req.body.isActive !== existing.isActive) {
+    if (typeof req.body?.isActive === 'boolean') {
       existing.isActive = req.body.isActive;
-      existing.tokenVersion += 1;
     }
     existing.updatedAt = new Date().toISOString();
-    res.json({manager: toPublicAdminManager(existing)});
+    res.json({manager: toPublicManager(existing)});
   });
 
   app.delete('/api/admin/managers/:id', requireMasterAdmin, (req, res) => {
@@ -980,16 +678,6 @@ async function startServer() {
       return;
     }
     res.json({deleted: true, id});
-  });
-
-  app.post('/api/admin/managers/revoke-sessions', requireMasterAdmin, (_req, res) => {
-    let count = 0;
-    for (const m of managerRegistry.values()) {
-      m.tokenVersion += 1;
-      m.updatedAt = new Date().toISOString();
-      count += 1;
-    }
-    res.json({revokedCount: count});
   });
 
   // --- Master Admin: Sync Marketplace Snapshot with Server Workspace ---
@@ -1069,216 +757,19 @@ async function startServer() {
     });
   });
 
-  // --- Manager Authentication (Self-Created Username/Password via SMS OTP + Direct OTP) ---
-  app.post('/api/manager/setup/send-otp', async (req, res) => {
-    const phone = normalizePkPhone(req.body?.phoneNumber);
-    if (!phone) {
-      res.status(400).json({error: 'Enter a valid Pakistani mobile number (+923XXXXXXXXX or 03XXXXXXXXX).'});
-      return;
-    }
-    const managerId = managerPhoneIndex.get(phone);
-    const manager = managerId ? managerRegistry.get(managerId) : null;
-    if (!manager || !manager.isActive) {
-      res.status(403).json({
-        error: 'This phone number is not registered as an active Housing Society Manager. Contact the Master Admin.',
-      });
-      return;
-    }
-    const issued = issueOtp(managerOtpStore, `setup:${phone}`);
-    if (!issued.ok || !issued.code) {
-      res.status(429).json({error: issued.error});
-      return;
-    }
-    const delivery = await deliverSmsOtp(phone, issued.code, 'Manager Account Setup');
+  // --- Manager Access Check (Google / Gmail Sign-In ONLY) ---
+  app.post('/api/manager/verify-access', requireSocietyManager, (req: AuthenticatedRequest, res) => {
     res.json({
-      sent: true,
-      societyName: manager.societyName,
-      fullName: manager.fullName,
-      ...delivery,
-    });
-  });
-
-  app.post('/api/manager/setup/confirm', (req, res) => {
-    const phone = normalizePkPhone(req.body?.phoneNumber);
-    const otp = typeof req.body?.otp === 'string' ? req.body.otp : '';
-    const usernameRaw = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-    if (!phone) {
-      res.status(400).json({error: 'Invalid Pakistani mobile number.'});
-      return;
-    }
-    const managerId = managerPhoneIndex.get(phone);
-    const manager = managerId ? managerRegistry.get(managerId) : null;
-    if (!manager || !manager.isActive) {
-      res.status(403).json({error: 'Manager phone number is not registered or has been removed.'});
-      return;
-    }
-    if (!/^\d{6}$/.test(otp.trim())) {
-      res.status(400).json({error: 'Enter the 6-digit SMS OTP.'});
-      return;
-    }
-    if (!VALID_USERNAME_RE.test(usernameRaw)) {
-      res.status(400).json({
-        error: 'Username must be 4–32 characters using only letters, numbers, dots, underscores, or hyphens.',
-      });
-      return;
-    }
-    if (password.length < 8 || password.length > 128) {
-      res.status(400).json({error: 'Password must be between 8 and 128 characters.'});
-      return;
-    }
-    const existingUsernameOwner = managerUsernameIndex.get(usernameRaw);
-    if (existingUsernameOwner && existingUsernameOwner !== manager.id) {
-      res.status(409).json({error: 'That username is already taken. Choose a different username.'});
-      return;
-    }
-
-    const check = verifyOtpRecord(managerOtpStore, `setup:${phone}`, otp);
-    if (!check.ok) {
-      res.status(401).json({error: check.error});
-      return;
-    }
-
-    // Remove previous username index if manager is resetting their credentials
-    const prevCred = managerCredentials.get(manager.id);
-    if (prevCred && prevCred.username !== usernameRaw) {
-      managerUsernameIndex.delete(prevCred.username);
-    }
-
-    const {salt, derivedKey} = hashPassword(password);
-    managerCredentials.set(manager.id, {
-      username: usernameRaw,
-      salt,
-      derivedKey,
-      updatedAt: new Date().toISOString(),
-    });
-    managerUsernameIndex.set(usernameRaw, manager.id);
-    manager.credentialsSet = true;
-    manager.tokenVersion += 1;
-    manager.updatedAt = new Date().toISOString();
-
-    const managerToken = signToken({
-      role: 'MANAGER',
-      managerId: manager.id,
-      societyId: manager.societyId,
-      v: manager.tokenVersion,
-      exp: Date.now() + 8 * 60 * 60 * 1000,
-    });
-
-    res.json({
-      configured: true,
-      managerToken,
-      manager: toPublicAdminManager(manager),
-    });
-  });
-
-  app.post('/api/manager/login-password', (req, res) => {
-    const usernameRaw = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    if (!usernameRaw || !password) {
-      res.status(400).json({error: 'Enter both your manager username and password.'});
-      return;
-    }
-    const managerId = managerUsernameIndex.get(usernameRaw);
-    const manager = managerId ? managerRegistry.get(managerId) : null;
-    const creds = managerId ? managerCredentials.get(managerId) : null;
-
-    if (!manager || !creds || !verifyScryptPassword(password, creds.salt, creds.derivedKey)) {
-      res.status(401).json({error: 'Invalid username or password.'});
-      return;
-    }
-    if (!manager.isActive) {
-      res.status(403).json({
-        error: 'Your manager account has been disabled or removed by the Master Admin.',
-      });
-      return;
-    }
-
-    const managerToken = signToken({
-      role: 'MANAGER',
-      managerId: manager.id,
-      societyId: manager.societyId,
-      v: manager.tokenVersion,
-      exp: Date.now() + 8 * 60 * 60 * 1000,
-    });
-
-    res.json({
-      authenticated: true,
-      managerToken,
-      manager: toPublicAdminManager(manager),
-    });
-  });
-
-  app.post('/api/manager/login/send-otp', async (req, res) => {
-    const phone = normalizePkPhone(req.body?.phoneNumber);
-    if (!phone) {
-      res.status(400).json({error: 'Enter a valid Pakistani mobile number (+923XXXXXXXXX or 03XXXXXXXXX).'});
-      return;
-    }
-    const managerId = managerPhoneIndex.get(phone);
-    const manager = managerId ? managerRegistry.get(managerId) : null;
-    if (!manager || !manager.isActive) {
-      res.status(403).json({
-        error: 'This phone number is not registered as an active Housing Society Manager.',
-      });
-      return;
-    }
-    const issued = issueOtp(managerOtpStore, `login:${phone}`);
-    if (!issued.ok || !issued.code) {
-      res.status(429).json({error: issued.error});
-      return;
-    }
-    const delivery = await deliverSmsOtp(phone, issued.code, 'Manager Login');
-    res.json({
-      sent: true,
-      societyName: manager.societyName,
-      fullName: manager.fullName,
-      ...delivery,
-    });
-  });
-
-  app.post('/api/manager/login/verify-otp', (req, res) => {
-    const phone = normalizePkPhone(req.body?.phoneNumber);
-    const otp = typeof req.body?.otp === 'string' ? req.body.otp : '';
-    if (!phone) {
-      res.status(400).json({error: 'Invalid Pakistani mobile number.'});
-      return;
-    }
-    const managerId = managerPhoneIndex.get(phone);
-    const manager = managerId ? managerRegistry.get(managerId) : null;
-    if (!manager || !manager.isActive) {
-      res.status(403).json({error: 'This phone number is not registered or has been deactivated.'});
-      return;
-    }
-    if (!/^\d{6}$/.test(otp.trim())) {
-      res.status(400).json({error: 'Enter the 6-digit SMS OTP.'});
-      return;
-    }
-    const check = verifyOtpRecord(managerOtpStore, `login:${phone}`, otp);
-    if (!check.ok) {
-      res.status(401).json({error: check.error});
-      return;
-    }
-    const managerToken = signToken({
-      role: 'MANAGER',
-      managerId: manager.id,
-      societyId: manager.societyId,
-      v: manager.tokenVersion,
-      exp: Date.now() + 8 * 60 * 60 * 1000,
-    });
-    res.json({
-      authenticated: true,
-      managerToken,
-      manager: toPublicAdminManager(manager),
+      authorized: true,
+      manager: toPublicManager(req.manager!),
     });
   });
 
   app.get('/api/manager/me', requireSocietyManager, (req: AuthenticatedRequest, res) => {
-    res.json({manager: toPublicAdminManager(req.manager!)});
+    res.json({manager: toPublicManager(req.manager!)});
   });
 
-  // --- Society-Scoped Manager Workspace Routes (Strict Server-Side societyId Isolation) ---
+  // --- Society-Scoped Manager Workspace Routes ---
   app.get('/api/manager/workspace', requireSocietyManager, (req: AuthenticatedRequest, res) => {
     const manager = req.manager!;
     const society = societyStore.get(manager.societyId) || null;
@@ -1287,7 +778,7 @@ async function startServer() {
     );
     const analytics = computeSocietyAnalytics(manager.societyId);
     res.json({
-      manager: toPublicAdminManager(manager),
+      manager: toPublicManager(manager),
       society,
       listings,
       analytics,

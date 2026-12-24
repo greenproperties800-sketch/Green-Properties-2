@@ -1,5 +1,5 @@
 export type UserRole = 'BUYER' | 'SELLER' | 'ADMIN';
-export type AuthProviderType = 'google' | 'facebook' | 'phone';
+export type AuthProviderType = 'google';
 
 export type ApprovalAuthority =
   | 'LDA Approved'
@@ -166,17 +166,17 @@ export interface BuyerLead {
 }
 
 /**
- * Zero-knowledge manager registry record visible to Master Admin.
- * Never stores manager username, password, salt, or password hash.
+ * Housing Society Manager registry record managed by Master Admin.
+ * Managers sign in strictly using their registered Gmail / Google account.
  */
 export interface SocietyManager {
   id: string;
   societyId: string;
   societyName: string;
   fullName: string;
+  email: string;
   phoneNumber: string;
   isActive: boolean;
-  credentialsSet: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
