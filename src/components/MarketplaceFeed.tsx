@@ -373,6 +373,7 @@ export const MarketplaceFeed: React.FC<MarketplaceFeedProps> = ({
               <PropertyCard
                 key={item.id}
                 listing={item}
+                societyLogoUrl={soc?.logoUrl}
                 allowPlotNumber={soc ? soc.allowPlotNumber : true}
                 onInterested={onInterested}
               />

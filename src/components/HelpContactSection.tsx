@@ -1,6 +1,7 @@
 import React, {useState} from 'react';
-import {Building2, Mail, MessageCircle, Phone, ShieldCheck, X} from 'lucide-react';
+import {Mail, MessageCircle, Phone, ShieldCheck, X} from 'lucide-react';
 import {HousingSociety} from '../types/realestate';
+import {SocietyLogo} from './SocietyLogo';
 
 const OFFICIAL_WHATSAPP_URL = 'https://wa.me/923008006322';
 
@@ -101,9 +102,14 @@ export const HelpContactSection: React.FC<{
                 className="p-3.5 rounded-xl border border-[#1F3B08]/12 flex items-start justify-between gap-3 text-xs"
               >
                 <div className="space-y-0.5">
-                  <div className="font-bold text-[#111111] flex items-center gap-1.5">
-                    <Building2 className="w-3.5 h-3.5 text-[#1F3B08]" />
-                    {soc.name} ({soc.city})
+                  <div className="font-bold text-[#111111] flex items-center gap-2">
+                    <SocietyLogo
+                      societyId={soc.id}
+                      societyName={soc.name}
+                      logoUrl={soc.logoUrl}
+                      size="sm"
+                    />
+                    <span>{soc.name} ({soc.city})</span>
                   </div>
                   <div className="text-[#5A6558]">
                     {soc.agentName} · {soc.agentDesignation}

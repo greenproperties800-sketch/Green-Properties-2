@@ -28,7 +28,9 @@ import {
   normalizeYouTubeUrl,
   parseCoordsFromMapsUrl,
   uploadCompressedPhoto,
+  uploadSocietyLogo,
 } from '../lib/formatters';
+import {SocietyLogo} from './SocietyLogo';
 import {
   ApprovalAuthority,
   AreaStatus,
@@ -302,23 +304,22 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       {/* Top Bar */}
       <div className="bg-[#0F3A1A] text-white border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
-              <img
-                src="/assets/aistudio/logo_be58a49a.jpg"
-                alt="GREEN PROPERTIES"
-                className="w-full h-full object-contain"
+            <div className="flex items-center gap-3">
+              <SocietyLogo
+                societyId={society?.id || activeManager?.societyId}
+                societyName={society?.name || activeManager?.societyName || 'Housing Society'}
+                logoUrl={society?.logoUrl}
+                size="md"
               />
+              <div>
+                <h1 className="text-base sm:text-lg font-extrabold tracking-tight">
+                  {society?.name || activeManager?.societyName} — Manager Workspace
+                </h1>
+                <p className="text-xs text-white/75">
+                  {activeManager?.fullName} ({activeManager?.email}) · Scoped Exclusively to Assigned Society
+                </p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-base sm:text-lg font-extrabold tracking-tight">
-                {society?.name || activeManager?.societyName} — Manager Workspace
-              </h1>
-              <p className="text-xs text-white/75">
-                {activeManager?.fullName} ({activeManager?.email}) · Scoped Exclusively to Assigned Society
-              </p>
-            </div>
-          </div>
 
           <div className="flex items-center gap-2">
             <button
@@ -944,6 +945,8 @@ const ManagerSocietyEditor: React.FC<{
 }> = ({society, getAuthHeaders, onAuthFailure, onSaved}) => {
   const [name, setName] = useState(society.name);
   const [city, setCity] = useState(society.city);
+  const [logoUrl, setLogoUrl] = useState(society.logoUrl || '');
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [description, setDescription] = useState(society.description);
   const [approvalAuthority, setApprovalAuthority] = useState<ApprovalAuthority>(
     society.approvalAuthority
@@ -985,6 +988,22 @@ const ManagerSocietyEditor: React.FC<{
     setPredefinedSizesText(next.join(', '));
   };
 
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingLogo(true);
+    setErr('');
+    try {
+      const uploaded = await uploadSocietyLogo(file, society.id);
+      setLogoUrl(uploaded);
+    } catch (uploadErr) {
+      setErr(uploadErr instanceof Error ? uploadErr.message : 'Failed to process logo image.');
+    } finally {
+      setUploadingLogo(false);
+      e.target.value = '';
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
@@ -1019,6 +1038,7 @@ const ManagerSocietyEditor: React.FC<{
           id: society.id,
           name: name.trim(),
           city: city.trim(),
+          logoUrl: logoUrl.trim(),
           description: description.trim(),
           approvalAuthority,
           transferOffice: transferOffice.trim(),
@@ -1114,6 +1134,57 @@ const ManagerSocietyEditor: React.FC<{
             value={transferOffice}
             onChange={(e) => setTransferOffice(e.target.value)}
             className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+          />
+        </div>
+      </div>
+
+      {/* Official Housing Society Logo */}
+      <div className="p-3.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 flex flex-col sm:flex-row sm:items-center gap-3.5">
+        <SocietyLogo
+          societyId={society.id}
+          societyName={name || society.name}
+          logoUrl={logoUrl}
+          size="xl"
+        />
+        <div className="flex-1 min-w-0 space-y-2">
+          <div className="font-semibold text-[#111111]">
+            Official Housing Society Logo
+          </div>
+          <p className="text-[11px] text-[#5A6558]">
+            Upload your society&apos;s official logo (PNG/JPG/SVG) or paste an HTTPS image link.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#1F3B08]/25 text-[#1F3B08] font-semibold hover:bg-[#E7EFE2] cursor-pointer">
+              <ImagePlus className="w-3.5 h-3.5" />
+              {uploadingLogo ? 'Processing...' : 'Upload Logo'}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                disabled={uploadingLogo}
+                onChange={(e) => void handleLogoFileChange(e)}
+                className="hidden"
+              />
+            </label>
+            {logoUrl && (
+              <button
+                type="button"
+                onClick={() => setLogoUrl('')}
+                className="px-2.5 py-1.5 rounded-lg border border-red-200 bg-white text-red-700 font-semibold hover:bg-red-50 cursor-pointer"
+              >
+                Use Default Official Logo
+              </button>
+            )}
+          </div>
+          <input
+            type="url"
+            value={logoUrl.startsWith('data:') ? '' : logoUrl}
+            onChange={(e) => setLogoUrl(e.target.value)}
+            placeholder={
+              logoUrl.startsWith('data:')
+                ? 'Custom logo uploaded (paste HTTPS URL to replace)'
+                : 'Or paste official HTTPS logo URL (optional)'
+            }
+            className="w-full px-3 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white text-[11px]"
           />
         </div>
       </div>

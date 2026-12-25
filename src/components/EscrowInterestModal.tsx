@@ -4,6 +4,7 @@ import {useAuth} from '../contexts/AuthContext';
 import {formatPkrPrice} from '../lib/formatters';
 import {submitBuyerLead} from '../services/marketplaceService';
 import {HousingSociety, PropertyListing} from '../types/realestate';
+import {SocietyLogo} from './SocietyLogo';
 
 interface EscrowInterestModalProps {
   listing: PropertyListing | null;
@@ -90,8 +91,14 @@ export const EscrowInterestModal: React.FC<EscrowInterestModalProps> = ({
           {/* Property Summary */}
           <div className="p-3.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#5A6558]">
-                {listing.societyName} · {listing.blockName}
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5A6558]">
+                <SocietyLogo
+                  societyId={listing.societyId}
+                  societyName={listing.societyName}
+                  logoUrl={society?.logoUrl}
+                  size="xs"
+                />
+                <span>{listing.societyName} · {listing.blockName}</span>
               </span>
               <span className="text-xs font-bold text-[#1F3B08] tabular-nums">
                 {formatPkrPrice(listing.pricePkr, listing.purpose)}

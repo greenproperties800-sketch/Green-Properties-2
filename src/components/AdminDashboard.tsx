@@ -36,7 +36,11 @@ import {
   parseCoordsFromMapsUrl,
   sanitizeId,
   uploadCompressedPhoto,
+  uploadManagerPhoto,
+  uploadSocietyLogo,
 } from '../lib/formatters';
+import {ManagerAvatar} from './ManagersSection';
+import {SocietyLogo} from './SocietyLogo';
 import {
   adminDeleteListing,
   adminDeleteManager,
@@ -150,12 +154,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [pendingDeletedIds, setPendingDeletedIds] = useState<string[]>([]);
   const [syncingPending, setSyncingPending] = useState(false);
 
-  // Manager management form & modal state
-  const [newMgrName, setNewMgrName] = useState('');
-  const [newMgrEmail, setNewMgrEmail] = useState('');
-  const [newMgrPhone, setNewMgrPhone] = useState('');
-  const [newMgrSocietyId, setNewMgrSocietyId] = useState('');
-  const [savingMgr, setSavingMgr] = useState(false);
+  // Manager management modal state
+  const [creatingManager, setCreatingManager] = useState(false);
+  const [editingManager, setEditingManager] = useState<SocietyManager | null>(null);
   const [deleteMgrTarget, setDeleteMgrTarget] = useState<SocietyManager | null>(null);
   const [deletingMgr, setDeletingMgr] = useState(false);
 
@@ -280,12 +281,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     void loadAdminData();
   }, [loadAdminData]);
 
-  useEffect(() => {
-    if (!newMgrSocietyId && societies.length > 0) {
-      setNewMgrSocietyId(societies[0].id);
-    }
-  }, [societies, newMgrSocietyId]);
-
   const counts = useMemo(() => {
     const pending = listings.filter((l) => l.status === 'PENDING').length;
     const approved = listings.filter((l) => l.isApproved).length;
@@ -346,78 +341,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleAddManager = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg('');
-    const normalizedEmail = newMgrEmail.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
-      setErrorMsg('Enter a valid Gmail / Google email address for this manager.');
-      return;
-    }
-    let normalizedPhone = '';
-    if (newMgrPhone.trim()) {
-      const parsed = normalizePkPhone(newMgrPhone);
-      if (!parsed) {
-        setErrorMsg('Enter a valid Pakistani contact mobile number (+923XXXXXXXXX or 03XXXXXXXXX), or leave blank.');
-        return;
-      }
-      normalizedPhone = parsed;
-    }
-    const targetSoc = societies.find((s) => s.id === newMgrSocietyId);
-    if (!targetSoc) {
-      setErrorMsg('Select a housing society to assign to this manager.');
-      return;
-    }
-    if (newMgrName.trim().length < 2) {
-      setErrorMsg('Manager full name must be at least 2 characters.');
-      return;
-    }
-    const token = await getIdToken();
-    if (!token) {
-      setErrorMsg(`Please sign in with Google (${OFFICIAL_ADMIN_EMAIL}) first.`);
-      return;
-    }
-    setSavingMgr(true);
-    try {
-      const res = await fetch('/api/admin/managers', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          fullName: newMgrName.trim(),
-          email: normalizedEmail,
-          phoneNumber: normalizedPhone,
-          societyId: targetSoc.id,
-          societyName: targetSoc.name,
-        }),
-      });
-      const data = await parseApiJson(res);
-      if (!res.ok || !data?.manager) {
-        throw new Error(String(data?.error || 'Could not register manager.'));
-      }
-      const created = data.manager as SocietyManager;
-      if (isAdminFirebase) {
-        await adminSaveManager(created, true).catch(() => {});
-      }
-      setManagers((prev) => [...prev, created].sort((a, b) => a.fullName.localeCompare(b.fullName)));
-      setNewMgrName('');
-      setNewMgrEmail('');
-      setNewMgrPhone('');
-      setBannerMsg(
-        `Registered ${created.fullName} (${created.email}) for ${created.societyName}. They can now sign in via Google / Gmail.`
-      );
-    } catch (err) {
-      setErrorMsg(formatAppError(err, 'Failed to add manager.'));
-    } finally {
-      setSavingMgr(false);
-    }
-  };
-
   const handleUpdateManager = async (
     mgr: SocietyManager,
-    patch: Partial<Pick<SocietyManager, 'email' | 'isActive' | 'societyId' | 'societyName'>>
+    patch: Partial<
+      Pick<
+        SocietyManager,
+        | 'fullName'
+        | 'email'
+        | 'phoneNumber'
+        | 'officeAddress'
+        | 'photoUrl'
+        | 'description'
+        | 'isActive'
+        | 'societyId'
+        | 'societyName'
+      >
+    >
   ) => {
     setErrorMsg('');
     const token = await getIdToken();
@@ -442,14 +381,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (isAdminFirebase) {
         await adminSaveManager(updated, false).catch(() => {});
       }
-      setManagers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+      setManagers((prev) =>
+        prev
+          .map((m) => (m.id === updated.id ? updated : m))
+          .sort((a, b) => a.fullName.localeCompare(b.fullName))
+      );
       setBannerMsg(
         patch.isActive === false
-          ? `Disabled ${updated.fullName}. Their Google Manager access is immediately revoked.`
+          ? `Disabled ${updated.fullName}. Their Google access and public listing are immediately removed.`
           : patch.isActive === true
-          ? `Re-enabled ${updated.fullName}.`
-          : `Reassigned ${updated.fullName} to ${updated.societyName}.`
+          ? `Re-enabled ${updated.fullName}. They now appear live under ${updated.societyName}.`
+          : `Updated ${updated.fullName} (${updated.societyName}).`
       );
+      await onRefreshPublic();
     } catch (err) {
       setErrorMsg(formatAppError(err, 'Failed to update manager.'));
     }
@@ -481,6 +425,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setManagers((prev) => prev.filter((m) => m.id !== deleteMgrTarget.id));
       setBannerMsg(`Removed manager ${deleteMgrTarget.fullName} (${deleteMgrTarget.email}) and revoked all access.`);
       setDeleteMgrTarget(null);
+      await onRefreshPublic();
     } catch (err) {
       setErrorMsg(formatAppError(err, 'Failed to remove manager.'));
     } finally {
@@ -928,7 +873,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           >
                             {item.status}
                           </span>
-                          <span className="font-semibold text-[#111111]">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#111111]">
+                            <SocietyLogo
+                              societyId={item.societyId}
+                              societyName={item.societyName}
+                              societies={societies}
+                              size="xs"
+                            />
                             {item.societyName} · {item.blockName}
                           </span>
                           <span className="text-[#5A6558]">
@@ -1090,7 +1041,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </span>
                         </td>
                         <td className="py-3 pr-3">
-                          <div className="font-medium text-[#111111]">{item.societyName}</div>
+                          <div className="inline-flex items-center gap-1.5 font-medium text-[#111111]">
+                            <SocietyLogo
+                              societyId={item.societyId}
+                              societyName={item.societyName}
+                              societies={societies}
+                              size="xs"
+                            />
+                            <span>{item.societyName}</span>
+                          </div>
                           <div className="text-[11px] text-[#5A6558]">
                             {item.blockName}
                             {item.plotNumber ? ` (${item.plotNumber})` : ''}
@@ -1208,10 +1167,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     >
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <h3 className="text-sm font-bold text-[#111111]">
-                            {soc.name} ({soc.city})
-                          </h3>
-                          <span className="text-[11px] font-semibold text-[#1F3B08]">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <SocietyLogo
+                              societyId={soc.id}
+                              societyName={soc.name}
+                              logoUrl={soc.logoUrl}
+                              size="md"
+                            />
+                            <h3 className="text-sm font-bold text-[#111111] truncate">
+                              {soc.name} ({soc.city})
+                            </h3>
+                          </div>
+                          <span className="text-[11px] font-semibold text-[#1F3B08] shrink-0">
                             {soc.approvalAuthority}
                           </span>
                         </div>
@@ -1277,98 +1244,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* 4B. SOCIETY MANAGERS (GOOGLE / GMAIL ACCESS CONTROL) */}
+        {/* 4B. SOCIETY MANAGERS (CONNECTED TO MAIN SCREEN MANAGERS TAB & SOCIETIES) */}
         {activeTab === 'managers' && (
           <div className="space-y-4">
             <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
-              <div>
-                <h2 className="text-base font-bold text-[#111111]">
-                  Society Managers (Google / Gmail Access Control)
-                </h2>
-                <p className="text-xs text-[#5A6558]">
-                  Register each manager&apos;s Gmail / Google email and assign them to a housing society. Managers sign in strictly with Google — disabling or removing a manager immediately revokes their server access.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-[#111111]">
+                    Society Managers — Add, Edit &amp; Assign
+                  </h2>
+                  <p className="text-xs text-[#5A6558] max-w-2xl">
+                    Enter each manager&apos;s Gmail address, name, housing society, office address, phone number, photo, and description. Active managers automatically appear under their assigned housing society and in the main screen&apos;s <strong>Managers</strong> tab.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={societies.length === 0}
+                  onClick={() => setCreatingManager(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white text-xs font-bold disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Society Manager
+                </button>
               </div>
 
               <div className="p-3.5 rounded-xl bg-[#0F3A1A]/5 border border-[#1F3B08]/15 text-xs text-[#1F3B08]">
-                <strong>Google-Only Access Policy:</strong> Master Admin access is strictly locked to Google Sign-In with{' '}
-                <span className="font-mono font-bold">{OFFICIAL_ADMIN_EMAIL}</span> (verified email). No passwords, SMS OTPs, or third-party login methods are enabled anywhere on the platform.
+                <strong>Connected Live to Main Screen &amp; Google Sign-In:</strong> Managers sign in to the Manager Portal strictly with their registered Gmail above. Disabling or removing a manager immediately removes them from the public Managers tab, their housing society card, and Manager Portal access.
               </div>
 
-              {/* Add Manager Form */}
-              <form
-                onSubmit={handleAddManager}
-                className="p-4 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 items-end text-xs"
-              >
-                <div>
-                  <label className="block font-semibold text-[#111111] mb-1">
-                    Manager Full Name <span className="text-red-600">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={newMgrName}
-                    onChange={(e) => setNewMgrName(e.target.value)}
-                    placeholder="e.g. Bilal Ahmed"
-                    className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white"
-                  />
+              {societies.length === 0 && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  Add at least one housing society under the <strong>Societies</strong> tab before registering a manager.
                 </div>
-                <div>
-                  <label className="block font-semibold text-[#111111] mb-1">
-                    Registered Gmail / Google Email <span className="text-red-600">*</span>
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={newMgrEmail}
-                    onChange={(e) => setNewMgrEmail(e.target.value)}
-                    placeholder="manager@gmail.com"
-                    className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#111111] mb-1">
-                    Contact Phone (Optional)
-                  </label>
-                  <input
-                    type="tel"
-                    value={newMgrPhone}
-                    onChange={(e) => setNewMgrPhone(e.target.value)}
-                    placeholder="03001234567"
-                    className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#111111] mb-1">
-                    Assigned Housing Society <span className="text-red-600">*</span>
-                  </label>
-                  <select
-                    required
-                    value={newMgrSocietyId}
-                    onChange={(e) => setNewMgrSocietyId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white"
-                  >
-                    {societies.length === 0 && <option value="">Add a society first</option>}
-                    {societies.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.city})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <button
-                  type="submit"
-                  disabled={savingMgr || societies.length === 0}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#1F3B08] hover:bg-[#0F3A1A] text-white font-bold disabled:opacity-50 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  {savingMgr ? 'Adding...' : 'Add Society Manager'}
-                </button>
-              </form>
+              )}
 
               {managers.length === 0 ? (
-                <div className="py-10 text-center text-xs text-[#5A6558] border border-dashed border-[#1F3B08]/20 rounded-xl">
-                  No society managers registered yet. Add a manager&apos;s name, Gmail / Google email, and assigned housing society above.
+                <div className="py-10 text-center text-xs text-[#5A6558] border border-dashed border-[#1F3B08]/20 rounded-xl space-y-2">
+                  <p className="font-semibold text-[#111111]">No society managers registered yet.</p>
+                  <p>
+                    Click <strong>+ Add Society Manager</strong> to add a manager&apos;s photo, Gmail, phone number, office address, description, and assigned housing society.
+                  </p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1377,32 +1292,49 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       key={mgr.id}
                       className="p-4 rounded-xl border border-[#1F3B08]/15 bg-[#F5F7F4]/50 flex flex-col justify-between gap-3 text-xs"
                     >
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="text-sm font-bold text-[#111111]">{mgr.fullName}</h3>
-                          <span
-                            className={`px-2 py-0.5 rounded font-bold text-[10px] ${
-                              mgr.isActive
-                                ? 'bg-[#6BB11E]/20 text-[#1F3B08]'
-                                : 'bg-red-100 text-red-800'
-                            }`}
-                          >
-                            {mgr.isActive ? 'ACTIVE' : 'SUSPENDED'}
-                          </span>
-                        </div>
-                        <div className="font-mono text-[#1F3B08] font-semibold">
-                          {mgr.email || 'Missing Gmail — please remove & re-add'}
-                        </div>
-                        {mgr.phoneNumber && (
-                          <div className="font-mono text-[#5A6558] text-[11px]">
-                            Contact: {mgr.phoneNumber}
+                      <div className="flex items-start gap-3">
+                        <ManagerAvatar name={mgr.fullName} photoUrl={mgr.photoUrl} size="md" />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="text-sm font-bold text-[#111111]">{mgr.fullName}</h3>
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                mgr.isActive
+                                  ? 'bg-[#6BB11E]/20 text-[#1F3B08]'
+                                  : 'bg-red-100 text-red-800'
+                              }`}
+                            >
+                              {mgr.isActive ? 'ACTIVE · LIVE' : 'SUSPENDED'}
+                            </span>
                           </div>
-                        )}
-                        <div className="text-[#5A6558]">
-                          Assigned Society: <strong className="text-[#111111]">{mgr.societyName}</strong>
-                        </div>
-                        <div className="text-[11px] text-[#5A6558] italic">
-                          Signs in strictly with Google using the registered Gmail address above.
+                          <div className="inline-flex items-center gap-1.5 text-[#1F3B08] font-bold">
+                            <SocietyLogo
+                              societyId={mgr.societyId}
+                              societyName={mgr.societyName}
+                              societies={societies}
+                              size="xs"
+                            />
+                            <span>Society: <span className="text-[#111111]">{mgr.societyName}</span></span>
+                          </div>
+                          <div className="font-mono text-[#1F3B08] font-semibold break-all">
+                            {mgr.email || 'Missing Gmail — please edit'}
+                          </div>
+                          {mgr.phoneNumber && (
+                            <div className="font-mono text-[#5A6558] text-[11px]">
+                              Phone: {mgr.phoneNumber}
+                            </div>
+                          )}
+                          {mgr.officeAddress && (
+                            <div className="text-[#5A6558] text-[11px] flex items-start gap-1">
+                              <MapPin className="w-3 h-3 shrink-0 mt-0.5 text-[#1F3B08]" />
+                              <span>{mgr.officeAddress}</span>
+                            </div>
+                          )}
+                          {mgr.description && (
+                            <p className="text-[#374135] text-[11px] leading-relaxed pt-1 border-t border-[#1F3B08]/8">
+                              {mgr.description}
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -1428,7 +1360,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           ))}
                         </select>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingManager(mgr)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white text-[11px] font-semibold text-[#1F3B08] hover:bg-[#F5F7F4] cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            Edit
+                          </button>
                           <button
                             type="button"
                             onClick={() => void handleUpdateManager(mgr, {isActive: !mgr.isActive})}
@@ -1498,8 +1438,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                         <div>
-                          <div className="text-xs font-bold text-[#1F3B08]">
-                            {lead.societyName} — {lead.listingSummary}
+                          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1F3B08]">
+                            <SocietyLogo
+                              societyId={lead.societyId}
+                              societyName={lead.societyName}
+                              societies={societies}
+                              size="xs"
+                            />
+                            <span>{lead.societyName} — {lead.listingSummary}</span>
                           </div>
                           <div className="text-xs text-[#5A6558] mt-0.5">
                             Buyer: <strong className="text-[#111111]">{lead.buyerName}</strong> ·{' '}
@@ -1563,14 +1509,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
           <div className="w-full max-w-3xl bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden my-auto max-h-[90vh] flex flex-col">
             <div className="px-6 py-4 bg-[#1F3B08] text-white flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold">
-                  Inspect Submission — {inspectListing.societyName} ({inspectListing.blockName})
-                </h3>
-                <p className="text-xs text-white/80">
-                  {inspectListing.purpose} · {inspectListing.areaStatus} · {inspectListing.sizeLabel}{' '}
-                  {inspectListing.propertyType}
-                </p>
+              <div className="flex items-center gap-3">
+                <SocietyLogo
+                  societyId={inspectListing.societyId}
+                  societyName={inspectListing.societyName}
+                  societies={societies}
+                  size="md"
+                />
+                <div>
+                  <h3 className="text-base font-bold">
+                    Inspect Submission — {inspectListing.societyName} ({inspectListing.blockName})
+                  </h3>
+                  <p className="text-xs text-white/80">
+                    {inspectListing.purpose} · {inspectListing.areaStatus} · {inspectListing.sizeLabel}{' '}
+                    {inspectListing.propertyType}
+                  </p>
+                </div>
               </div>
               <button onClick={() => setInspectListing(null)} className="p-1 text-white/80 hover:text-white">
                 <X className="w-5 h-5" />
@@ -1934,6 +1888,381 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           }}
         />
       )}
+
+      {/* Admin Society Manager Create/Edit Modal */}
+      {(creatingManager || editingManager) && (
+        <AdminManagerEditorModal
+          societies={societies}
+          existing={editingManager}
+          isAdminFirebase={isAdminFirebase}
+          getIdToken={getIdToken}
+          onLinkGoogle={handleLinkGoogleAdmin}
+          onClose={() => {
+            setCreatingManager(false);
+            setEditingManager(null);
+          }}
+          onSaved={async (saved, isNew) => {
+            setCreatingManager(false);
+            setEditingManager(null);
+            setManagers((prev) => {
+              const next = isNew
+                ? [...prev, saved]
+                : prev.map((m) => (m.id === saved.id ? saved : m));
+              return next.sort((a, b) => a.fullName.localeCompare(b.fullName));
+            });
+            setBannerMsg(
+              isNew
+                ? `Added manager ${saved.fullName} (${saved.societyName}). Profile is now live in the main Managers tab and under ${saved.societyName}.`
+                : `Updated manager ${saved.fullName} (${saved.societyName}).`
+            );
+            await onRefreshPublic();
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Admin Society Manager Create/Edit Modal                                    */
+/* -------------------------------------------------------------------------- */
+const AdminManagerEditorModal: React.FC<{
+  societies: HousingSociety[];
+  existing: SocietyManager | null;
+  isAdminFirebase: boolean;
+  getIdToken: () => Promise<string | null>;
+  onLinkGoogle: () => Promise<void>;
+  onClose: () => void;
+  onSaved: (manager: SocietyManager, isNew: boolean) => Promise<void>;
+}> = ({societies, existing, isAdminFirebase, getIdToken, onLinkGoogle, onClose, onSaved}) => {
+  const [fullName, setFullName] = useState(existing?.fullName || '');
+  const [email, setEmail] = useState(existing?.email || '');
+  const [societyId, setSocietyId] = useState(existing?.societyId || societies[0]?.id || '');
+  const [phoneNumber, setPhoneNumber] = useState(existing?.phoneNumber || '');
+  const [officeAddress, setOfficeAddress] = useState(existing?.officeAddress || '');
+  const [photoUrl, setPhotoUrl] = useState(existing?.photoUrl || '');
+  const [photoUrlInput, setPhotoUrlInput] = useState(
+    existing?.photoUrl && !existing.photoUrl.startsWith('data:') ? existing.photoUrl : ''
+  );
+  const [description, setDescription] = useState(existing?.description || '');
+  const [isActive, setIsActive] = useState(existing?.isActive ?? true);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setErr('Please choose a valid image file (JPG, PNG, or WebP).');
+      e.target.value = '';
+      return;
+    }
+    setErr('');
+    setUploadingPhoto(true);
+    try {
+      const tempId = existing?.id || `mgr-${Date.now()}`;
+      const uploaded = await uploadManagerPhoto(file, tempId);
+      setPhotoUrl(uploaded);
+      setPhotoUrlInput('');
+    } catch (uploadErr) {
+      setErr(formatAppError(uploadErr, 'Could not process manager photo.'));
+    } finally {
+      setUploadingPhoto(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr('');
+
+    const cleanName = fullName.trim();
+    if (cleanName.length < 2) {
+      setErr('Manager full name must be at least 2 characters.');
+      return;
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErr('Enter a valid Gmail / Google email address.');
+      return;
+    }
+    if (cleanEmail === OFFICIAL_ADMIN_EMAIL.toLowerCase()) {
+      setErr('The Master Admin Gmail cannot be assigned as a society manager.');
+      return;
+    }
+    const targetSoc = societies.find((s) => s.id === societyId);
+    if (!targetSoc) {
+      setErr('Select a housing society to assign to this manager.');
+      return;
+    }
+    let normalizedPhone = '';
+    if (phoneNumber.trim()) {
+      const parsed = normalizePkPhone(phoneNumber);
+      if (!parsed) {
+        setErr('Enter a valid Pakistani phone number (+923XXXXXXXXX or 03XXXXXXXXX), or leave blank.');
+        return;
+      }
+      normalizedPhone = parsed;
+    }
+    const finalPhoto = photoUrlInput.trim() ? photoUrlInput.trim() : photoUrl;
+    if (finalPhoto && !/^(https?:\/\/|\/|data:image\/)/i.test(finalPhoto)) {
+      setErr('Photo URL must start with https:// or http:// (or upload an image file).');
+      return;
+    }
+
+    const token = await getIdToken();
+    if (!token) {
+      setErr(`Please sign in with Google (${OFFICIAL_ADMIN_EMAIL}) first.`);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const payload = {
+        fullName: cleanName,
+        email: cleanEmail,
+        societyId: targetSoc.id,
+        societyName: targetSoc.name,
+        phoneNumber: normalizedPhone,
+        officeAddress: officeAddress.trim().slice(0, VALIDATION_LIMITS.officeAddressMaxLength),
+        photoUrl: finalPhoto.slice(0, VALIDATION_LIMITS.managerPhotoUrlMaxLength),
+        description: description.trim().slice(0, VALIDATION_LIMITS.managerDescriptionMaxLength),
+        isActive,
+      };
+
+      const url = existing
+        ? `/api/admin/managers/${encodeURIComponent(existing.id)}`
+        : '/api/admin/managers';
+      const res = await fetch(url, {
+        method: existing ? 'PATCH' : 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok || !data?.manager) {
+        throw new Error(String(data?.error || 'Could not save society manager.'));
+      }
+      const saved = data.manager as SocietyManager;
+      if (isAdminFirebase) {
+        await adminSaveManager(saved, !existing);
+      }
+      await onSaved(saved, !existing);
+    } catch (saveErr) {
+      setErr(formatAppError(saveErr, 'Failed to save manager.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-2xl bg-white rounded-2xl border border-[#1F3B08]/20 shadow-2xl overflow-hidden my-auto max-h-[90vh] flex flex-col"
+      >
+        <div className="px-6 py-4 bg-[#1F3B08] text-white flex items-center justify-between">
+          <div>
+            <h3 className="text-base font-bold">
+              {existing ? `Edit Society Manager: ${existing.fullName}` : 'Add Housing Society Manager'}
+            </h3>
+            <p className="text-[11px] text-white/75">
+              Appears automatically under the assigned housing society and in the main screen&apos;s Managers tab.
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="p-1 text-white/80 hover:text-white cursor-pointer">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 overflow-y-auto space-y-4 text-xs">
+          {!isAdminFirebase && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-wrap items-center justify-between gap-2">
+              <span>Sign in with Google ({OFFICIAL_ADMIN_EMAIL}) to save managers to Cloud Firestore.</span>
+              <button
+                type="button"
+                onClick={() => void onLinkGoogle()}
+                className="px-3 py-1.5 rounded-lg bg-[#1F3B08] text-white font-bold cursor-pointer"
+              >
+                Sign in with Google
+              </button>
+            </div>
+          )}
+
+          {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700">{err}</div>}
+
+          {/* Photo Picker + Preview */}
+          <div className="p-4 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 flex flex-col sm:flex-row sm:items-center gap-4">
+            <ManagerAvatar
+              name={fullName || 'Manager'}
+              photoUrl={photoUrlInput.trim() || photoUrl}
+              size="lg"
+            />
+            <div className="flex-1 space-y-2">
+              <div className="font-bold text-[#111111]">Manager Photo</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1F3B08] text-white font-semibold cursor-pointer hover:bg-[#0F3A1A]">
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  {uploadingPhoto ? 'Uploading...' : 'Upload Photo'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoFileChange}
+                    className="hidden"
+                  />
+                </label>
+                {(photoUrl || photoUrlInput) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhotoUrl('');
+                      setPhotoUrlInput('');
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-red-200 bg-white text-red-700 font-semibold hover:bg-red-50 cursor-pointer"
+                  >
+                    Remove Photo
+                  </button>
+                )}
+              </div>
+              <input
+                type="url"
+                value={photoUrlInput}
+                onChange={(e) => {
+                  setPhotoUrlInput(e.target.value);
+                  if (e.target.value.trim()) setPhotoUrl('');
+                }}
+                placeholder="Or paste an image URL (https://...)"
+                className="w-full px-3 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white font-mono text-[11px]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-[#111111] mb-1">
+                Manager Full Name <span className="text-red-600">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={VALIDATION_LIMITS.displayNameMaxLength}
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="e.g. Bilal Ahmed"
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#111111] mb-1">
+                Gmail Address (Google Sign-In) <span className="text-red-600">*</span>
+              </label>
+              <input
+                type="email"
+                required
+                maxLength={VALIDATION_LIMITS.emailMaxLength}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="manager@gmail.com"
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#111111] mb-1">
+                Assigned Housing Society <span className="text-red-600">*</span>
+              </label>
+              <select
+                required
+                value={societyId}
+                onChange={(e) => setSocietyId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white"
+              >
+                {societies.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.city})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-[#111111] mb-1">
+                Phone Number (+92 / 03XX)
+              </label>
+              <input
+                type="tel"
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(e.target.value)}
+                placeholder="03001234567"
+                className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white font-mono"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-[#111111] mb-1">
+              Office Address
+            </label>
+            <input
+              type="text"
+              maxLength={VALIDATION_LIMITS.officeAddressMaxLength}
+              value={officeAddress}
+              onChange={(e) => setOfficeAddress(e.target.value)}
+              placeholder="e.g. Office #12, Main Boulevard, Phase 6, Lahore"
+              className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-[#111111] mb-1">
+              Manager Description / Bio
+            </label>
+            <textarea
+              rows={3}
+              maxLength={VALIDATION_LIMITS.managerDescriptionMaxLength}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="e.g. Official site verification manager with 10+ years handling plots, NDC checks, and file transfers. Available Mon–Sat, 10 AM – 7 PM."
+              className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20 bg-white"
+            />
+            <div className="text-[11px] text-[#5A6558] text-right mt-0.5 tabular-nums">
+              {description.length}/{VALIDATION_LIMITS.managerDescriptionMaxLength}
+            </div>
+          </div>
+
+          {existing && (
+            <label className="flex items-center gap-2 p-3 rounded-xl border border-[#1F3B08]/15 bg-[#F5F7F4] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isActive}
+                onChange={(e) => setIsActive(e.target.checked)}
+                className="accent-[#1F3B08]"
+              />
+              <span className="font-semibold text-[#111111]">
+                Active &amp; visible on main screen (uncheck to suspend Google Manager access and hide profile)
+              </span>
+            </label>
+          )}
+        </div>
+
+        <div className="px-6 py-4 bg-[#F5F7F4] border-t border-[#1F3B08]/12 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl border border-[#1F3B08]/20 text-xs font-semibold cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving || uploadingPhoto || societies.length === 0}
+            className="px-5 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A] disabled:opacity-50 cursor-pointer"
+          >
+            {saving ? 'Saving...' : existing ? 'Save Manager Changes' : 'Add Manager'}
+          </button>
+        </div>
+      </form>
     </div>
   );
 };
@@ -2471,6 +2800,8 @@ const AdminSocietyEditorModal: React.FC<{
 }> = ({existing, existingIds, isAdminFirebase, onLinkGoogle, onClose, onSaved}) => {
   const [name, setName] = useState(existing?.name || '');
   const [city, setCity] = useState(existing?.city || 'Lahore');
+  const [logoUrl, setLogoUrl] = useState(existing?.logoUrl || '');
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [description, setDescription] = useState(existing?.description || '');
   const [isComingSoon, setIsComingSoon] = useState(existing?.isComingSoon || false);
   const [approvalAuthority, setApprovalAuthority] = useState<ApprovalAuthority>(
@@ -2523,6 +2854,23 @@ const AdminSocietyEditorModal: React.FC<{
     setPredefinedSizesText(next.join(', '));
   };
 
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingLogo(true);
+    setErr('');
+    try {
+      const tempId = existing?.id || sanitizeId(name || `society-${Date.now()}`);
+      const uploaded = await uploadSocietyLogo(file, tempId);
+      setLogoUrl(uploaded);
+    } catch (uploadErr) {
+      setErr(uploadErr instanceof Error ? uploadErr.message : 'Failed to process logo image.');
+    } finally {
+      setUploadingLogo(false);
+      e.target.value = '';
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdminFirebase) {
@@ -2566,6 +2914,7 @@ const AdminSocietyEditorModal: React.FC<{
           id,
           name: name.trim(),
           city: city.trim(),
+          logoUrl: logoUrl.trim(),
           description: description.trim(),
           isComingSoon,
           approvalAuthority,
@@ -2672,6 +3021,57 @@ const AdminSocietyEditorModal: React.FC<{
                 onChange={(e) => setTransferOffice(e.target.value)}
                 placeholder="e.g. Main Raiwind Road Site Office, Lahore"
                 className="w-full px-3 py-2 rounded-lg border border-[#1F3B08]/20"
+              />
+            </div>
+          </div>
+
+          {/* Official Housing Society Logo */}
+          <div className="p-3.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 flex flex-col sm:flex-row sm:items-center gap-3.5">
+            <SocietyLogo
+              societyId={existing?.id || sanitizeId(name)}
+              societyName={name || 'Housing Society'}
+              logoUrl={logoUrl}
+              size="xl"
+            />
+            <div className="flex-1 min-w-0 space-y-2">
+              <div className="font-semibold text-[#111111]">
+                Official Housing Society Logo
+              </div>
+              <p className="text-[11px] text-[#5A6558]">
+                Upload the society&apos;s official logo (PNG/JPG/SVG) or paste an HTTPS image link. Shown next to the society name across the entire website.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#1F3B08]/25 text-[#1F3B08] font-semibold hover:bg-[#E7EFE2] cursor-pointer">
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  {uploadingLogo ? 'Processing...' : 'Upload Logo'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    disabled={uploadingLogo}
+                    onChange={(e) => void handleLogoFileChange(e)}
+                    className="hidden"
+                  />
+                </label>
+                {logoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setLogoUrl('')}
+                    className="px-2.5 py-1.5 rounded-lg border border-red-200 bg-white text-red-700 font-semibold hover:bg-red-50 cursor-pointer"
+                  >
+                    Use Default Official Logo
+                  </button>
+                )}
+              </div>
+              <input
+                type="url"
+                value={logoUrl.startsWith('data:') ? '' : logoUrl}
+                onChange={(e) => setLogoUrl(e.target.value)}
+                placeholder={
+                  logoUrl.startsWith('data:')
+                    ? 'Custom logo uploaded (paste HTTPS URL to replace)'
+                    : 'Or paste official HTTPS logo URL (optional)'
+                }
+                className="w-full px-3 py-1.5 rounded-lg border border-[#1F3B08]/20 bg-white text-[11px]"
               />
             </div>
           </div>

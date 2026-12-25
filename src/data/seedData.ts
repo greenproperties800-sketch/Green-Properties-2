@@ -5,6 +5,7 @@ export const SEED_SOCIETIES: Omit<HousingSociety, 'createdAt' | 'updatedAt'>[] =
     id: 'dha-lahore',
     name: 'DHA Lahore',
     city: 'Lahore',
+    logoUrl: '/assets/societies/dha-lahore.png',
     description:
       'Premier autonomous defense housing authority across Phases 1 to 10 with underground utilities, international schools, and commercial hubs.',
     isComingSoon: false,
@@ -36,6 +37,7 @@ export const SEED_SOCIETIES: Omit<HousingSociety, 'createdAt' | 'updatedAt'>[] =
     id: 'bahria-town-lahore',
     name: 'Bahria Town Lahore',
     city: 'Lahore',
+    logoUrl: '/assets/societies/bahria-town.png',
     description:
       'Master-planned gated community along Canal Bank Road featuring uninterrupted power, Grand Jamia Mosque, and vibrant commercial boulevards.',
     isComingSoon: false,
@@ -66,6 +68,7 @@ export const SEED_SOCIETIES: Omit<HousingSociety, 'createdAt' | 'updatedAt'>[] =
     id: 'capital-smart-city',
     name: 'Capital Smart City',
     city: 'Islamabad',
+    logoUrl: '/assets/societies/capital-smart-city.png',
     description:
       'Pakistan’s first smart eco-friendly housing project adjacent to M-2 Motorway and New Islamabad International Airport.',
     isComingSoon: false,
@@ -89,6 +92,7 @@ export const SEED_SOCIETIES: Omit<HousingSociety, 'createdAt' | 'updatedAt'>[] =
     id: 'bahria-town-isb',
     name: 'Bahria Town Islamabad',
     city: 'Islamabad',
+    logoUrl: '/assets/societies/bahria-town.png',
     description:
       'Flagship twin-city residential and commercial enclave spanning Phases 1–8 with expressway access and established civic centers.',
     isComingSoon: false,
@@ -116,6 +120,7 @@ export const SEED_SOCIETIES: Omit<HousingSociety, 'createdAt' | 'updatedAt'>[] =
     id: 'gulberg-greens',
     name: 'Gulberg Greens Islamabad',
     city: 'Islamabad',
+    logoUrl: '/assets/societies/gulberg-greens.png',
     description:
       'CDA-approved agro-farmhouse and commercial business district situated on Islamabad Expressway with direct access to Zero Point.',
     isComingSoon: false,
@@ -139,6 +144,7 @@ export const SEED_SOCIETIES: Omit<HousingSociety, 'createdAt' | 'updatedAt'>[] =
     id: 'dha-city-karachi',
     name: 'DHA City Karachi',
     city: 'Karachi',
+    logoUrl: '/assets/societies/dha-city-karachi.png',
     description:
       'Sustainable master-planned city on M-9 Motorway featuring solar energy infrastructure and upcoming international medical and education districts.',
     isComingSoon: true,

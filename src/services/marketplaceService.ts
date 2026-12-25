@@ -38,6 +38,7 @@ export async function fetchPublicSocieties(): Promise<HousingSociety[]> {
       const data = d.data() as HousingSociety;
       return {
         ...data,
+        logoUrl: typeof data.logoUrl === 'string' ? data.logoUrl : '',
         predefinedSizes: Array.isArray(data.predefinedSizes)
           ? data.predefinedSizes
           : DEFAULT_PREDEFINED_SIZES,
@@ -182,6 +183,7 @@ export async function adminSaveSociety(
     ...society,
     name: clampStr(society.name, VALIDATION_LIMITS.societyNameMaxLength),
     city: clampStr(society.city, VALIDATION_LIMITS.cityMaxLength),
+    logoUrl: clampStr(society.logoUrl || '', VALIDATION_LIMITS.societyLogoUrlMaxLength),
     description: clampStr(society.description, VALIDATION_LIMITS.societyDescriptionMaxLength),
     nocNumber: clampStr(society.nocNumber, VALIDATION_LIMITS.nocNumberMaxLength),
     transferOffice: clampStr(society.transferOffice, VALIDATION_LIMITS.transferOfficeMaxLength),
@@ -374,12 +376,48 @@ export async function adminUpdateLeadStatus(
   }
 }
 
+function normalizeManagerRecord(data: Partial<SocietyManager>): SocietyManager {
+  return {
+    id: data.id || '',
+    societyId: data.societyId || '',
+    societyName: data.societyName || '',
+    fullName: data.fullName || '',
+    email: (data.email || '').toLowerCase(),
+    phoneNumber: data.phoneNumber || '',
+    officeAddress: data.officeAddress || '',
+    photoUrl: data.photoUrl || '',
+    description: data.description || '',
+    isActive: data.isActive !== false,
+    createdAt: data.createdAt,
+    updatedAt: data.updatedAt,
+  };
+}
+
+export async function fetchPublicManagers(): Promise<SocietyManager[]> {
+  const path = 'publicManagers';
+  try {
+    const q = query(
+      collection(db, path),
+      where('isActive', '==', true),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => normalizeManagerRecord(d.data() as Partial<SocietyManager>))
+      .sort((a, b) => a.fullName.localeCompare(b.fullName));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
 export async function fetchAdminManagers(): Promise<SocietyManager[]> {
   const path = 'managers';
   try {
     const q = query(collection(db, path), limit(100));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as SocietyManager);
+    return snap.docs
+      .map((d) => normalizeManagerRecord(d.data() as Partial<SocietyManager>))
+      .sort((a, b) => a.fullName.localeCompare(b.fullName));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -390,7 +428,8 @@ export async function adminSaveManager(
   isNew: boolean
 ): Promise<void> {
   const path = `managers/${manager.id}`;
-  const ref = doc(db, 'managers', manager.id);
+  const privateRef = doc(db, 'managers', manager.id);
+  const publicRef = doc(db, 'publicManagers', manager.id);
   const payload = {
     id: manager.id,
     societyId: manager.societyId,
@@ -398,18 +437,44 @@ export async function adminSaveManager(
     fullName: clampStr(manager.fullName, VALIDATION_LIMITS.displayNameMaxLength),
     email: clampStr(manager.email.toLowerCase(), VALIDATION_LIMITS.emailMaxLength),
     phoneNumber: clampStr(manager.phoneNumber || '', VALIDATION_LIMITS.phoneMaxLength),
+    officeAddress: clampStr(manager.officeAddress || '', VALIDATION_LIMITS.officeAddressMaxLength),
+    photoUrl: clampStr(manager.photoUrl || '', VALIDATION_LIMITS.managerPhotoUrlMaxLength),
+    description: clampStr(manager.description || '', VALIDATION_LIMITS.managerDescriptionMaxLength),
     isActive: Boolean(manager.isActive),
     updatedAt: serverTimestamp(),
   };
   try {
+    const batch = writeBatch(db);
     if (isNew) {
-      await setDoc(ref, {
+      batch.set(privateRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+      batch.set(publicRef, {
         ...payload,
         createdAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(ref, payload);
+      const existingPrivate = await getDoc(privateRef);
+      const existingPublic = await getDoc(publicRef);
+      if (existingPrivate.exists()) {
+        batch.update(privateRef, payload);
+      } else {
+        batch.set(privateRef, {
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+      }
+      if (existingPublic.exists()) {
+        batch.update(publicRef, payload);
+      } else {
+        batch.set(publicRef, {
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+      }
     }
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
   }
@@ -418,7 +483,10 @@ export async function adminSaveManager(
 export async function adminDeleteManager(managerId: string): Promise<void> {
   const path = `managers/${managerId}`;
   try {
-    await deleteDoc(doc(db, 'managers', managerId));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'managers', managerId));
+    batch.delete(doc(db, 'publicManagers', managerId));
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -430,6 +498,7 @@ export async function seedInitialMarketplaceData(adminUid: string): Promise<void
   for (const society of SEED_SOCIETIES) {
     batch.set(doc(db, 'societies', society.id), {
       ...society,
+      logoUrl: society.logoUrl || '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });

@@ -1,3 +1,4 @@
+import {GoogleGenAI} from '@google/genai';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express, {NextFunction, Request, Response} from 'express';
@@ -54,6 +55,9 @@ interface ManagerRegistryRecord {
   fullName: string;
   email: string;
   phoneNumber: string;
+  officeAddress: string;
+  photoUrl: string;
+  description: string;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -63,6 +67,7 @@ interface SocietySnapshotRecord {
   id: string;
   name: string;
   city: string;
+  logoUrl: string;
   description: string;
   isComingSoon: boolean;
   approvalAuthority: string;
@@ -167,6 +172,21 @@ function sanitizeSafeUrl(val: unknown, max = 2000): string {
     if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
   } catch {
     return '';
+  }
+  return '';
+}
+
+function sanitizeManagerPhoto(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/')
+  ) {
+    return trimmed.slice(0, 200_000);
   }
   return '';
 }
@@ -310,6 +330,9 @@ function toPublicManager(m: ManagerRegistryRecord) {
     fullName: m.fullName,
     email: m.email,
     phoneNumber: m.phoneNumber,
+    officeAddress: m.officeAddress,
+    photoUrl: m.photoUrl,
+    description: m.description,
     isActive: m.isActive,
     createdAt: m.createdAt,
     updatedAt: m.updatedAt,
@@ -390,6 +413,7 @@ function sanitizeIncomingSociety(
     id,
     name,
     city,
+    logoUrl: sanitizeManagerPhoto(raw.logoUrl),
     description: clampString(raw.description, 600),
     isComingSoon: Boolean(raw.isComingSoon),
     approvalAuthority,
@@ -535,6 +559,9 @@ async function startServer() {
       const fullName = clampString(r.fullName, 100);
       const email = normalizeEmail(r.email);
       const phoneNumber = normalizePkPhone(r.phoneNumber);
+      const officeAddress = clampString(r.officeAddress, 300);
+      const photoUrl = sanitizeManagerPhoto(r.photoUrl);
+      const description = clampString(r.description, 800);
       if (!VALID_ID_RE.test(id) || !VALID_ID_RE.test(societyId) || fullName.length < 2 || !email) {
         continue;
       }
@@ -548,6 +575,9 @@ async function startServer() {
         existing.fullName = fullName;
         existing.email = email;
         existing.phoneNumber = phoneNumber;
+        existing.officeAddress = officeAddress;
+        existing.photoUrl = photoUrl;
+        existing.description = description;
         existing.isActive = r.isActive !== false;
         existing.updatedAt = new Date().toISOString();
         managerEmailIndex.set(email, id);
@@ -562,6 +592,9 @@ async function startServer() {
           fullName,
           email,
           phoneNumber,
+          officeAddress,
+          photoUrl,
+          description,
           isActive: r.isActive !== false,
           createdAt: now,
           updatedAt: now,
@@ -580,6 +613,9 @@ async function startServer() {
     const fullName = clampString(req.body?.fullName, 100);
     const email = normalizeEmail(req.body?.email);
     const phoneNumber = normalizePkPhone(req.body?.phoneNumber);
+    const officeAddress = clampString(req.body?.officeAddress, 300);
+    const photoUrl = sanitizeManagerPhoto(req.body?.photoUrl);
+    const description = clampString(req.body?.description, 800);
     const societyId = clampString(req.body?.societyId, 128);
     const societyName = clampString(req.body?.societyName, 120);
     const rawId = typeof req.body?.id === 'string' && VALID_ID_RE.test(req.body.id) ? req.body.id : '';
@@ -614,6 +650,9 @@ async function startServer() {
       fullName,
       email,
       phoneNumber,
+      officeAddress,
+      photoUrl,
+      description,
       isActive: true,
       createdAt: now,
       updatedAt: now,
@@ -656,6 +695,15 @@ async function startServer() {
     }
     if (typeof req.body?.phoneNumber === 'string') {
       existing.phoneNumber = normalizePkPhone(req.body.phoneNumber);
+    }
+    if (typeof req.body?.officeAddress === 'string') {
+      existing.officeAddress = clampString(req.body.officeAddress, 300);
+    }
+    if (typeof req.body?.photoUrl === 'string') {
+      existing.photoUrl = sanitizeManagerPhoto(req.body.photoUrl);
+    }
+    if (typeof req.body?.description === 'string') {
+      existing.description = clampString(req.body.description, 800);
     }
     if (typeof req.body?.societyId === 'string' && VALID_ID_RE.test(req.body.societyId)) {
       existing.societyId = req.body.societyId;
@@ -750,10 +798,15 @@ async function startServer() {
     const updatedListings = Array.from(pendingMasterSyncListings)
       .map((id) => listingStore.get(id))
       .filter((l): l is ListingSnapshotRecord => Boolean(l));
+    const activeManagers = Array.from(managerRegistry.values())
+      .filter((m) => m.isActive)
+      .map(toPublicManager)
+      .sort((a, b) => a.fullName.localeCompare(b.fullName));
     res.json({
       updatedSocieties,
       updatedListings,
       deletedListingIds: Array.from(deletedListingIds),
+      activeManagers,
     });
   });
 
@@ -938,6 +991,625 @@ async function startServer() {
       id: listingId,
       analytics: computeSocietyAnalytics(manager.societyId),
     });
+  });
+
+  // --- AI Real Estate Consultant (Gemini Helium + Google Search + Live Marketplace Search) ---
+  interface PublicAiSociety {
+    id: string;
+    name: string;
+    city: string;
+    description: string;
+    approvalAuthority: string;
+    nocNumber: string;
+    transferOffice: string;
+    helpline: string;
+    isComingSoon: boolean;
+    developedBlocks: string[];
+    underDevelopedBlocks: string[];
+    predefinedSizes: string[];
+  }
+
+  interface PublicAiListing {
+    id: string;
+    societyId: string;
+    societyName: string;
+    city: string;
+    purpose: 'SELL' | 'RENT';
+    areaStatus: 'DEVELOPED' | 'UNDER_DEVELOPED';
+    blockName: string;
+    category: 'RESIDENTIAL' | 'COMMERCIAL';
+    propertyType: 'PLOT' | 'HOUSE' | 'PLAZA' | 'SHOP';
+    sizeLabel: string;
+    plotNumber: string;
+    pricePkr: number;
+    landCostPkr: number;
+    developmentChargesPkr: number;
+    paidAmountPkr: number;
+    description: string;
+    photos: string[];
+    videoUrl: string;
+    mapsUrl: string;
+  }
+
+  interface PublicAiManager {
+    id: string;
+    societyId: string;
+    societyName: string;
+    fullName: string;
+    phoneNumber: string;
+    officeAddress: string;
+  }
+
+  const normalizeSizeToken = (raw: string): string =>
+    raw.toLowerCase().replace(/\s+/g, ' ').replace(/[^a-z0-9. ]/g, '').trim();
+
+  const formatCompactPkr = (amount: number, purpose: 'SELL' | 'RENT'): string => {
+    if (!Number.isFinite(amount) || amount <= 0) return 'Price on call';
+    const suffix = purpose === 'RENT' ? '/mo' : '';
+    if (amount >= 10_000_000) {
+      const val = (amount / 10_000_000).toFixed(amount % 10_000_000 === 0 ? 0 : 2);
+      return `PKR ${val} Crore${suffix}`;
+    }
+    if (amount >= 100_000) {
+      const val = (amount / 100_000).toFixed(amount % 100_000 === 0 ? 0 : 2);
+      return `PKR ${val} Lac${suffix}`;
+    }
+    return `PKR ${amount.toLocaleString('en-PK')}${suffix}`;
+  };
+
+  let cachedAiClient: GoogleGenAI | null = null;
+  let cachedAiKey = '';
+  const getGeminiClient = (): GoogleGenAI | null => {
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) return null;
+    if (!cachedAiClient || cachedAiKey !== apiKey) {
+      cachedAiClient = new GoogleGenAI({
+        apiKey,
+        httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
+      });
+      cachedAiKey = apiKey;
+    }
+    return cachedAiClient;
+  };
+
+  const AI_CONSULTANT_SYSTEM_INSTRUCTION = `You are the official AI Real Estate Consultant for GREEN Properties (greenproperties.pk), Pakistan's trusted 100% agency-escrow property marketplace.
+
+Your job is to help buyers, sellers, and investors with:
+1. Searching live APPROVED properties available on GREEN Properties using the \`searchMarketplaceListings\` tool.
+2. Checking live society statistics, average prices, average monthly rents, blocks, sizes, NOC/approval authority, transfer office, and active society managers using \`getSocietyMarketStats\`.
+3. Answering broader Pakistan real estate market questions using live Google Search grounding — e.g., current average market rates, rental yields, west/east/south Lahore, Islamabad, Rawalpindi, Karachi housing societies, block comparisons, file vs plot investment advice, construction/development trends, and investment guidance for any budget (e.g., PKR 20 Lac, 80 Lac, 2 Crore).
+
+Rules you MUST strictly follow:
+- Understand Pakistani currency units accurately: 1 Lac (Lakh) = 100,000 PKR; 1 Crore = 10,000,000 PKR (100 Lac). Convert user budgets properly before calling \`searchMarketplaceListings\`.
+- Whenever a user asks about buying, renting, investing with a budget, a specific city/area/society/block, or available listings, ALWAYS call \`searchMarketplaceListings\` and/or \`getSocietyMarketStats\` first to check our live website database!
+- Combine our live database results with Google Search when discussing market rates, rental yields, neighborhoods (like "West Lahore" — e.g., Bahria Town, DHA Rahbar, Lake City, Valencia, Johar Town, Park View City, Al-Kabir, Etihad Town, Wapda Town, etc.), or investment comparisons.
+- Clearly distinguish between **Available on GREEN Properties** (exact verified listings returned by our tools) and **Pakistan Market Insight** (current web-grounded trends & average market rates).
+- If no exact match exists in our live database (for example, nothing in West Lahore under 80 Lac right now), honestly say so, mention the closest available listings from our tool if relevant, and use Google Search to suggest real Pakistani market options that fit their budget!
+- NEVER invent listing IDs, fake prices, fake URLs, or seller contact numbers. Always remind users that seller phone numbers and emails are strictly protected by GREEN Properties' 100% Agency Escrow policy — buyers click **Inquire / Escrow** to coordinate a verified viewing or offer.
+- Keep responses concise, structured, practical, and easy to scan using crisp headings, bullet points, and **bold** PKR figures.`;
+
+  app.post('/api/ai/consultant', async (req: Request, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'AI Consultant is not configured yet. Please add GEMINI_API_KEY in Settings > Secrets and restart the server.',
+      });
+      return;
+    }
+
+    const message = clampString(req.body?.message, 1000);
+    if (message.length < 2) {
+      res.status(400).json({error: 'Please enter a real estate question (at least 2 characters).'});
+      return;
+    }
+
+    // Sanitize short conversation history (zero server-side storage)
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    const historyLines: string[] = [];
+    for (const entry of rawHistory.slice(-8)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const e = entry as Record<string, unknown>;
+      const role = e.role === 'assistant' ? 'Consultant' : e.role === 'user' ? 'User' : null;
+      const text = clampString(e.text, 700);
+      if (role && text) {
+        historyLines.push(`${role}: ${text}`);
+      }
+    }
+
+    // Merge sanitized public context from client with authoritative in-memory server stores
+    // ZERO seller PII (no sellerId, sellerPhone, sellerEmail, users, or leads).
+    const socMap = new Map<string, PublicAiSociety>();
+    for (const s of societyStore.values()) {
+      socMap.set(s.id, {
+        id: s.id,
+        name: s.name,
+        city: s.city,
+        description: s.description,
+        approvalAuthority: s.approvalAuthority,
+        nocNumber: s.nocNumber,
+        transferOffice: s.transferOffice,
+        helpline: s.helpline,
+        isComingSoon: s.isComingSoon,
+        developedBlocks: s.developedBlocks,
+        underDevelopedBlocks: s.underDevelopedBlocks,
+        predefinedSizes: s.predefinedSizes,
+      });
+    }
+
+    const rawSocieties = Array.isArray(req.body?.context?.societies)
+      ? req.body.context.societies
+      : [];
+    for (const item of rawSocieties.slice(0, 60)) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const id = clampString(r.id, 128);
+      const name = clampString(r.name, 120);
+      const city = clampString(r.city, 60);
+      if (!VALID_ID_RE.test(id) || !name || !city || socMap.has(id)) continue;
+      socMap.set(id, {
+        id,
+        name,
+        city,
+        description: clampString(r.description, 400),
+        approvalAuthority: clampString(r.approvalAuthority, 40),
+        nocNumber: clampString(r.nocNumber, 80),
+        transferOffice: clampString(r.transferOffice, 200),
+        helpline: clampString(r.helpline, 30),
+        isComingSoon: Boolean(r.isComingSoon),
+        developedBlocks: sanitizeStringArray(r.developedBlocks, 40, 80),
+        underDevelopedBlocks: sanitizeStringArray(r.underDevelopedBlocks, 40, 80),
+        predefinedSizes: sanitizeStringArray(r.predefinedSizes, 40, 40),
+      });
+    }
+
+    const listMap = new Map<string, PublicAiListing>();
+    const rawListings = Array.isArray(req.body?.context?.listings)
+      ? req.body.context.listings
+      : [];
+    for (const item of rawListings.slice(0, 150)) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      if (r.isApproved !== true && r.status !== 'APPROVED') continue;
+      const id = clampString(r.id, 128);
+      const societyId = clampString(r.societyId, 128);
+      const societyName = clampString(r.societyName, 120);
+      const city = clampString(r.city, 60);
+      const sizeLabel = clampString(r.sizeLabel, 40);
+      if (!VALID_ID_RE.test(id) || !societyId || !societyName || !sizeLabel) continue;
+      if (deletedListingIds.has(id)) continue;
+      const allowedTypes = new Set(['PLOT', 'HOUSE', 'PLAZA', 'SHOP']);
+      const pt = typeof r.propertyType === 'string' && allowedTypes.has(r.propertyType)
+        ? (r.propertyType as PublicAiListing['propertyType'])
+        : 'PLOT';
+      const photos = Array.isArray(r.photos)
+        ? r.photos
+            .filter((p): p is string => typeof p === 'string')
+            .map((p) => p.trim())
+            .filter((p) => p.startsWith('https://') || p.startsWith('http://') || p.startsWith('/'))
+            .slice(0, 1)
+        : [];
+      listMap.set(id, {
+        id,
+        societyId,
+        societyName,
+        city: city || socMap.get(societyId)?.city || 'Pakistan',
+        purpose: r.purpose === 'RENT' ? 'RENT' : 'SELL',
+        areaStatus: r.areaStatus === 'UNDER_DEVELOPED' ? 'UNDER_DEVELOPED' : 'DEVELOPED',
+        blockName: clampString(r.blockName, 80) || 'Main Block',
+        category: r.category === 'COMMERCIAL' ? 'COMMERCIAL' : 'RESIDENTIAL',
+        propertyType: pt,
+        sizeLabel,
+        plotNumber: clampString(r.plotNumber, 40),
+        pricePkr: Math.max(0, Number(r.pricePkr) || 0),
+        landCostPkr: Math.max(0, Number(r.landCostPkr) || 0),
+        developmentChargesPkr: Math.max(0, Number(r.developmentChargesPkr) || 0),
+        paidAmountPkr: Math.max(0, Number(r.paidAmountPkr) || 0),
+        description: clampString(r.description, 500),
+        photos,
+        videoUrl: sanitizeSafeUrl(r.videoUrl, 600),
+        mapsUrl: sanitizeSafeUrl(r.mapsUrl, 300),
+      });
+    }
+
+    // Overlay authoritative approved server listings (if any were modified by managers)
+    for (const l of listingStore.values()) {
+      if (deletedListingIds.has(l.id)) continue;
+      if (!l.isApproved) {
+        listMap.delete(l.id);
+        continue;
+      }
+      const safePhotos = l.photos
+        .filter((p) => p.startsWith('https://') || p.startsWith('http://') || p.startsWith('/'))
+        .slice(0, 1);
+      listMap.set(l.id, {
+        id: l.id,
+        societyId: l.societyId,
+        societyName: l.societyName,
+        city: l.city,
+        purpose: l.purpose,
+        areaStatus: l.areaStatus,
+        blockName: l.blockName,
+        category: l.category,
+        propertyType: l.propertyType,
+        sizeLabel: l.sizeLabel,
+        plotNumber: l.plotNumber,
+        pricePkr: l.pricePkr,
+        landCostPkr: l.landCostPkr,
+        developmentChargesPkr: l.developmentChargesPkr,
+        paidAmountPkr: l.paidAmountPkr,
+        description: l.description.slice(0, 500),
+        photos: safePhotos,
+        videoUrl: l.videoUrl,
+        mapsUrl: l.mapsUrl,
+      });
+    }
+
+    const mgrMap = new Map<string, PublicAiManager>();
+    for (const m of managerRegistry.values()) {
+      if (!m.isActive) continue;
+      mgrMap.set(m.id, {
+        id: m.id,
+        societyId: m.societyId,
+        societyName: m.societyName,
+        fullName: m.fullName,
+        phoneNumber: m.phoneNumber,
+        officeAddress: m.officeAddress,
+      });
+    }
+    const rawManagers = Array.isArray(req.body?.context?.managers)
+      ? req.body.context.managers
+      : [];
+    for (const item of rawManagers.slice(0, 50)) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      if (r.isActive === false) continue;
+      const id = clampString(r.id, 128);
+      const societyId = clampString(r.societyId, 128);
+      const fullName = clampString(r.fullName, 100);
+      if (!id || !societyId || !fullName || mgrMap.has(id)) continue;
+      mgrMap.set(id, {
+        id,
+        societyId,
+        societyName: clampString(r.societyName, 120),
+        fullName,
+        phoneNumber: clampString(r.phoneNumber, 25),
+        officeAddress: clampString(r.officeAddress, 240),
+      });
+    }
+
+    const publicSocieties = Array.from(socMap.values());
+    const publicListings = Array.from(listMap.values());
+    const publicManagers = Array.from(mgrMap.values());
+
+    // Track matched listing cards returned to the frontend UI
+    const matchedListingIds: string[] = [];
+    const rememberListing = (id: string) => {
+      if (!matchedListingIds.includes(id) && listMap.has(id)) {
+        matchedListingIds.push(id);
+      }
+    };
+
+    const runSearchMarketplaceListings = (args: Record<string, unknown>) => {
+      const city = clampString(args.city, 60).toLowerCase();
+      const societyName = clampString(args.societyName, 120).toLowerCase();
+      const blockName = clampString(args.blockName, 80).toLowerCase();
+      const purpose = args.purpose === 'SELL' || args.purpose === 'RENT' ? args.purpose : '';
+      const category =
+        args.category === 'RESIDENTIAL' || args.category === 'COMMERCIAL' ? args.category : '';
+      const allowedTypes = new Set(['PLOT', 'HOUSE', 'PLAZA', 'SHOP']);
+      const propertyType =
+        typeof args.propertyType === 'string' && allowedTypes.has(args.propertyType)
+          ? args.propertyType
+          : '';
+      const areaStatus =
+        args.areaStatus === 'DEVELOPED' || args.areaStatus === 'UNDER_DEVELOPED'
+          ? args.areaStatus
+          : '';
+      const sizeQuery = normalizeSizeToken(clampString(args.sizeQuery, 40));
+      const keyword = clampString(args.keyword, 120).toLowerCase();
+      const minPricePkr = Number.isFinite(Number(args.minPricePkr)) ? Number(args.minPricePkr) : 0;
+      const maxPricePkr = Number.isFinite(Number(args.maxPricePkr)) ? Number(args.maxPricePkr) : 0;
+
+      const filtered = publicListings.filter((l) => {
+        if (city && !l.city.toLowerCase().includes(city)) return false;
+        if (societyName) {
+          const sNorm = l.societyName.toLowerCase();
+          const idNorm = l.societyId.toLowerCase();
+          if (!sNorm.includes(societyName) && !idNorm.includes(societyName)) return false;
+        }
+        if (blockName && !l.blockName.toLowerCase().includes(blockName)) return false;
+        if (purpose && l.purpose !== purpose) return false;
+        if (category && l.category !== category) return false;
+        if (propertyType && l.propertyType !== propertyType) return false;
+        if (areaStatus && l.areaStatus !== areaStatus) return false;
+        if (sizeQuery && !normalizeSizeToken(l.sizeLabel).includes(sizeQuery)) return false;
+        if (minPricePkr > 0 && l.pricePkr < minPricePkr) return false;
+        if (maxPricePkr > 0 && l.pricePkr > maxPricePkr) return false;
+        if (keyword) {
+          const hay =
+            `${l.societyName} ${l.city} ${l.blockName} ${l.category} ${l.propertyType} ${l.sizeLabel} ${l.description}`.toLowerCase();
+          const tokens = keyword.split(/\s+/).filter((t) => t.length >= 2);
+          if (!tokens.some((t) => hay.includes(t))) return false;
+        }
+        return true;
+      });
+
+      const sorted = filtered.sort((a, b) => a.pricePkr - b.pricePkr);
+      const top = sorted.slice(0, 8);
+      for (const item of top.slice(0, 6)) {
+        rememberListing(item.id);
+      }
+
+      return {
+        totalMatches: filtered.length,
+        totalApprovedListingsOnSite: publicListings.length,
+        listings: top.map((l) => ({
+          id: l.id,
+          societyName: l.societyName,
+          city: l.city,
+          purpose: l.purpose,
+          areaStatus: l.areaStatus,
+          blockName: l.blockName,
+          category: l.category,
+          propertyType: l.propertyType,
+          sizeLabel: l.sizeLabel,
+          pricePkr: l.pricePkr,
+          priceDisplay: formatCompactPkr(l.pricePkr, l.purpose),
+          description: l.description.slice(0, 180),
+          hasVideoTour: Boolean(l.videoUrl),
+          escrowNote: 'Seller contact protected — coordinate viewing via Escrow Inquiry.',
+        })),
+      };
+    };
+
+    const runGetSocietyMarketStats = (args: Record<string, unknown>) => {
+      const societyQuery = clampString(args.societyName, 120).toLowerCase();
+      const cityQuery = clampString(args.city, 60).toLowerCase();
+
+      const matchingSocieties = publicSocieties.filter((s) => {
+        if (societyQuery && !s.name.toLowerCase().includes(societyQuery) && !s.id.toLowerCase().includes(societyQuery)) {
+          return false;
+        }
+        if (cityQuery && !s.city.toLowerCase().includes(cityQuery)) {
+          return false;
+        }
+        return true;
+      });
+
+      return {
+        societiesCount: matchingSocieties.length,
+        societies: matchingSocieties.slice(0, 15).map((s) => {
+          const items = publicListings.filter((l) => l.societyId === s.id);
+          const sellItems = items.filter((l) => l.purpose === 'SELL' && l.pricePkr > 0);
+          const rentItems = items.filter((l) => l.purpose === 'RENT' && l.pricePkr > 0);
+          const avgSell =
+            sellItems.length > 0
+              ? Math.round(sellItems.reduce((sum, x) => sum + x.pricePkr, 0) / sellItems.length)
+              : 0;
+          const minSell =
+            sellItems.length > 0 ? Math.min(...sellItems.map((x) => x.pricePkr)) : 0;
+          const maxSell =
+            sellItems.length > 0 ? Math.max(...sellItems.map((x) => x.pricePkr)) : 0;
+          const avgRent =
+            rentItems.length > 0
+              ? Math.round(rentItems.reduce((sum, x) => sum + x.pricePkr, 0) / rentItems.length)
+              : 0;
+          const mgr = publicManagers.find((m) => m.societyId === s.id);
+          return {
+            id: s.id,
+            name: s.name,
+            city: s.city,
+            approvalAuthority: s.approvalAuthority,
+            nocNumber: s.nocNumber,
+            transferOffice: s.transferOffice,
+            helpline: s.helpline,
+            isComingSoon: s.isComingSoon,
+            developedBlocks: s.developedBlocks,
+            underDevelopedBlocks: s.underDevelopedBlocks,
+            predefinedSizes: s.predefinedSizes,
+            approvedListings: items.length,
+            forSaleCount: sellItems.length,
+            forRentCount: rentItems.length,
+            avgSellPriceDisplay: formatCompactPkr(avgSell, 'SELL'),
+            minSellPriceDisplay: formatCompactPkr(minSell, 'SELL'),
+            maxSellPriceDisplay: formatCompactPkr(maxSell, 'SELL'),
+            avgMonthlyRentDisplay: formatCompactPkr(avgRent, 'RENT'),
+            assignedManager: mgr
+              ? {fullName: mgr.fullName, phoneNumber: mgr.phoneNumber, officeAddress: mgr.officeAddress}
+              : null,
+          };
+        }),
+      };
+    };
+
+    const tools = [
+      {type: 'google_search' as const},
+      {
+        type: 'function' as const,
+        name: 'searchMarketplaceListings',
+        description:
+          'Search live APPROVED property listings currently posted on GREEN Properties (greenproperties.pk). Convert Pakistani currency first (1 Lac = 100000, 1 Crore = 10000000). Call with empty object to browse all available listings.',
+        parameters: {
+          type: 'object',
+          properties: {
+            city: {type: 'string', description: 'City name filter, e.g. Lahore, Islamabad, Karachi'},
+            societyName: {type: 'string', description: 'Housing society name or partial name, e.g. DHA, Bahria Town, Capital Smart City, Gulberg Greens'},
+            blockName: {type: 'string', description: 'Block, sector, or phase name'},
+            purpose: {type: 'string', enum: ['SELL', 'RENT'], description: 'Filter by sale or rental listing'},
+            category: {type: 'string', enum: ['RESIDENTIAL', 'COMMERCIAL'], description: 'Filter by residential or commercial'},
+            propertyType: {type: 'string', enum: ['PLOT', 'HOUSE', 'PLAZA', 'SHOP'], description: 'Filter by property type'},
+            areaStatus: {type: 'string', enum: ['DEVELOPED', 'UNDER_DEVELOPED'], description: 'Filter by developed or under-developed/file status'},
+            sizeQuery: {type: 'string', description: 'Size filter, e.g. 5 Marla, 10 Marla, 1 Kanal'},
+            minPricePkr: {type: 'number', description: 'Minimum price in PKR (numeric)'},
+            maxPricePkr: {type: 'number', description: 'Maximum price in PKR (numeric, e.g. 80 Lac = 8000000)'},
+            keyword: {type: 'string', description: 'Optional keyword to search inside society, block, or description'},
+          },
+        },
+      },
+      {
+        type: 'function' as const,
+        name: 'getSocietyMarketStats',
+        description:
+          'Get live GREEN Properties statistics, blocks, predefined sizes, NOC/authority, average sale prices, average monthly rent, and assigned society manager for housing societies listed on our website.',
+        parameters: {
+          type: 'object',
+          properties: {
+            societyName: {type: 'string', description: 'Optional society name filter'},
+            city: {type: 'string', description: 'Optional city filter'},
+          },
+        },
+      },
+    ];
+
+    const societyOverview = publicSocieties
+      .slice(0, 20)
+      .map((s) => `${s.name} (${s.city})`)
+      .join(', ');
+
+    const userPrompt = [
+      `Live GREEN Properties context: ${publicSocieties.length} housing societies (${societyOverview || 'loading'}), ${publicListings.length} approved listings currently active.`,
+      historyLines.length > 0 ? `Recent conversation:\n${historyLines.join('\n')}` : '',
+      `Current user question:\n${message}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let transcript: any[] = [
+        {type: 'user_input', content: [{type: 'text', text: userPrompt}]},
+      ];
+
+      let finalInteraction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction: AI_CONSULTANT_SYSTEM_INSTRUCTION,
+        input: transcript,
+        tools,
+        generation_config: {thinking_level: 'low'},
+        store: false,
+      });
+
+      let round = 0;
+      while (round < 3) {
+        const steps = Array.isArray(finalInteraction.steps) ? finalInteraction.steps : [];
+        const functionCalls = steps.filter(
+          (step): step is Extract<typeof step, {type: 'function_call'}> =>
+            Boolean(step && typeof step === 'object' && step.type === 'function_call')
+        );
+        if (functionCalls.length === 0) break;
+
+        const resultSteps = functionCalls.map((call) => {
+          const rawArgs =
+            call.arguments && typeof call.arguments === 'object'
+              ? (call.arguments as Record<string, unknown>)
+              : {};
+          let output: unknown;
+          if (call.name === 'searchMarketplaceListings') {
+            output = runSearchMarketplaceListings(rawArgs);
+          } else if (call.name === 'getSocietyMarketStats') {
+            output = runGetSocietyMarketStats(rawArgs);
+          } else {
+            output = {error: `Unknown tool: ${call.name || 'unnamed'}`};
+          }
+          return {
+            type: 'function_result' as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify(output),
+          };
+        });
+
+        transcript = [...transcript, ...steps, ...resultSteps];
+        finalInteraction = await ai.interactions.create({
+          model: 'gemini-helium',
+          system_instruction: AI_CONSULTANT_SYSTEM_INSTRUCTION,
+          input: transcript,
+          tools,
+          generation_config: {thinking_level: 'low'},
+          store: false,
+        });
+        round += 1;
+      }
+
+      const replyText = (finalInteraction.output_text || '').trim();
+      if (!replyText) {
+        res.status(502).json({
+          error: 'The AI Consultant returned an empty response. Please try rephrasing your question.',
+        });
+        return;
+      }
+
+      // Extract grounded web citations from model_output annotations
+      const sourcesByUrl = new Map<string, {url: string; title: string}>();
+      const allSteps = Array.isArray(finalInteraction.steps) ? finalInteraction.steps : [];
+      for (const step of allSteps) {
+        if (step && typeof step === 'object' && step.type === 'model_output') {
+          const contentBlocks = Array.isArray((step as {content?: unknown}).content)
+            ? ((step as {content: unknown[]}).content)
+            : [];
+          for (const block of contentBlocks) {
+            if (block && typeof block === 'object' && (block as {type?: string}).type === 'text') {
+              const annotations = Array.isArray((block as {annotations?: unknown}).annotations)
+                ? ((block as {annotations: unknown[]}).annotations)
+                : [];
+              for (const ann of annotations) {
+                if (ann && typeof ann === 'object') {
+                  const a = ann as {type?: string; url?: string; title?: string};
+                  if (a.type === 'url_citation' && typeof a.url === 'string') {
+                    const safe = sanitizeSafeUrl(a.url, 500);
+                    if (safe && !sourcesByUrl.has(safe)) {
+                      let label = (a.title || '').trim();
+                      if (!label) {
+                        try {
+                          label = new URL(safe).hostname.replace(/^www\./, '');
+                        } catch {
+                          label = 'Web Source';
+                        }
+                      }
+                      sourcesByUrl.set(safe, {url: safe, title: label.slice(0, 80)});
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const matchedListings = matchedListingIds
+        .slice(0, 6)
+        .map((id) => listMap.get(id))
+        .filter((item): item is PublicAiListing => Boolean(item));
+
+      res.json({
+        reply: replyText,
+        matchedListings,
+        sources: Array.from(sourcesByUrl.values()).slice(0, 6),
+      });
+    } catch (err: unknown) {
+      const e = err as {status?: number; message?: string; code?: string | number};
+      const status = typeof e?.status === 'number' ? e.status : 500;
+      const rawMsg = typeof e?.message === 'string' ? e.message : 'Unexpected AI service error.';
+      console.error('AI Consultant error:', status, rawMsg);
+
+      if (status === 401 || status === 403 || /api key/i.test(rawMsg)) {
+        res.status(502).json({
+          error:
+            'Gemini API key is missing or invalid. Please check GEMINI_API_KEY in Settings > Secrets.',
+        });
+        return;
+      }
+      if (status === 429) {
+        res.status(429).json({
+          error: 'AI Consultant is busy right now (rate limit reached). Please try again in a moment.',
+        });
+        return;
+      }
+      res.status(502).json({
+        error: `AI Consultant could not complete the request: ${rawMsg.slice(0, 180)}`,
+      });
+    }
   });
 
   // --- Static / Vite Middleware ---

@@ -4,11 +4,13 @@ import {
   LogOut,
   PlusCircle,
   ShieldCheck,
+  Sparkles,
   UserCog,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import {AdminDashboard} from './components/AdminDashboard';
+import {AIConsultantWidget} from './components/AIConsultantWidget';
 import {
   AdminGateModal,
   MandatoryPhoneModal,
@@ -18,9 +20,11 @@ import {ErrorBoundary} from './components/ErrorBoundary';
 import {EscrowInterestModal} from './components/EscrowInterestModal';
 import {HelpContactSection} from './components/HelpContactSection';
 import {ManagerDashboard} from './components/ManagerDashboard';
+import {ManagersSection} from './components/ManagersSection';
 import {MarketplaceFeed} from './components/MarketplaceFeed';
 import {OfflineBanner, PWAInstallButton} from './components/PWAInstallButton';
 import {SellPropertyModal} from './components/SellPropertyModal';
+import {SocietyLogo} from './components/SocietyLogo';
 import {SocietySelectorSection} from './components/SocietySelectorSection';
 import {AuthProvider, useAuth} from './contexts/AuthContext';
 import {SEED_LISTINGS, SEED_SOCIETIES} from './data/seedData';
@@ -28,26 +32,28 @@ import {formatPkrPrice} from './lib/formatters';
 import {
   fetchApprovedListings,
   fetchBuyerLeads,
+  fetchPublicManagers,
   fetchPublicSocieties,
   fetchSellerOwnListings,
   seedInitialMarketplaceData,
 } from './services/marketplaceService';
-import {BuyerLead, HousingSociety, PropertyListing} from './types/realestate';
+import {BuyerLead, HousingSociety, PropertyListing, SocietyManager} from './types/realestate';
 
 const EMBLEM_SRC = '/assets/aistudio/logo_be58a49a.jpg';
 
-type MainView = 'marketplace' | 'help' | 'admin' | 'manager';
+type MainView = 'marketplace' | 'managers' | 'help' | 'admin' | 'manager';
 
 async function fetchPublicSnapshotOverlay(): Promise<{
   updatedSocieties: HousingSociety[];
   updatedListings: PropertyListing[];
   deletedListingIds: string[];
+  activeManagers: SocietyManager[];
 }> {
   try {
     const res = await fetch('/api/marketplace/snapshot');
     const ct = res.headers.get('content-type') || '';
     if (!res.ok || !ct.includes('application/json')) {
-      return {updatedSocieties: [], updatedListings: [], deletedListingIds: []};
+      return {updatedSocieties: [], updatedListings: [], deletedListingIds: [], activeManagers: []};
     }
     const data = (await res.json()) as Record<string, unknown>;
     return {
@@ -60,9 +66,12 @@ async function fetchPublicSnapshotOverlay(): Promise<{
       deletedListingIds: Array.isArray(data.deletedListingIds)
         ? (data.deletedListingIds as string[])
         : [],
+      activeManagers: Array.isArray(data.activeManagers)
+        ? (data.activeManagers as SocietyManager[])
+        : [],
     };
   } catch {
-    return {updatedSocieties: [], updatedListings: [], deletedListingIds: []};
+    return {updatedSocieties: [], updatedListings: [], deletedListingIds: [], activeManagers: []};
   }
 }
 
@@ -84,6 +93,7 @@ const MainShell: React.FC = () => {
   const [view, setView] = useState<MainView>('marketplace');
   const [societies, setSocieties] = useState<HousingSociety[]>([]);
   const [listings, setListings] = useState<PropertyListing[]>([]);
+  const [publicManagers, setPublicManagers] = useState<SocietyManager[]>([]);
   const [usingSeedFallback, setUsingSeedFallback] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
 
@@ -98,6 +108,7 @@ const MainShell: React.FC = () => {
   const [sellModalOpen, setSellModalOpen] = useState(false);
   const [interestedListing, setInterestedListing] = useState<PropertyListing | null>(null);
   const [myActivityOpen, setMyActivityOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [myListings, setMyListings] = useState<PropertyListing[]>([]);
   const [myLeads, setMyLeads] = useState<BuyerLead[]>([]);
 
@@ -106,9 +117,10 @@ const MainShell: React.FC = () => {
   const loadPublicData = useCallback(async () => {
     setLoadingData(true);
     try {
-      const [dbSocieties, dbListings, snapshot] = await Promise.all([
+      const [dbSocieties, dbListings, dbManagers, snapshot] = await Promise.all([
         fetchPublicSocieties(),
         fetchApprovedListings(),
+        fetchPublicManagers().catch(() => [] as SocietyManager[]),
         fetchPublicSnapshotOverlay(),
       ]);
 
@@ -162,8 +174,19 @@ const MainShell: React.FC = () => {
         baseListings = Array.from(listMap.values());
       }
 
+      const mgrMap = new Map<string, SocietyManager>();
+      for (const m of dbManagers) {
+        if (m.isActive) mgrMap.set(m.id, m);
+      }
+      for (const sm of snapshot.activeManagers) {
+        if (sm.isActive) mgrMap.set(sm.id, sm);
+      }
+
       setSocieties(baseSocieties);
       setListings(baseListings);
+      setPublicManagers(
+        Array.from(mgrMap.values()).sort((a, b) => a.fullName.localeCompare(b.fullName))
+      );
     } catch {
       setUsingSeedFallback(true);
       setSocieties(SEED_SOCIETIES);
@@ -330,7 +353,7 @@ const MainShell: React.FC = () => {
           </button>
 
           {/* Navigation Tabs */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-semibold">
+          <nav className="hidden md:flex items-center gap-5 text-sm font-semibold">
             <button
               type="button"
               onClick={() => setView('marketplace')}
@@ -344,10 +367,29 @@ const MainShell: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => setView('managers')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                view === 'managers'
+                  ? 'border-[#6BB11E] text-white'
+                  : 'border-transparent text-white/75 hover:text-white'
+              }`}
+            >
+              Managers
+            </button>
+            <button
+              type="button"
               onClick={handleOpenSellFlow}
               className="py-1 border-b-2 border-transparent text-white/85 hover:text-white hover:border-[#6BB11E] transition-colors whitespace-nowrap cursor-pointer"
             >
               Sell Property
+            </button>
+            <button
+              type="button"
+              onClick={() => setAiOpen(true)}
+              className="inline-flex items-center gap-1.5 py-1 border-b-2 border-transparent text-[#C8E9A0] hover:text-white hover:border-[#6BB11E] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#6BB11E]" />
+              Ask AI
             </button>
             <button
               type="button"
@@ -436,24 +478,39 @@ const MainShell: React.FC = () => {
           </button>
           <button
             type="button"
+            onClick={() => setView('managers')}
+            className={view === 'managers' ? 'text-[#6BB11E]' : 'text-white/80'}
+          >
+            Managers
+          </button>
+          <button
+            type="button"
             onClick={handleOpenSellFlow}
             className="text-white/90"
           >
-            Sell Property
+            Sell
+          </button>
+          <button
+            type="button"
+            onClick={() => setAiOpen(true)}
+            className="inline-flex items-center gap-1 text-[#C8E9A0] font-bold"
+          >
+            <Sparkles className="w-3 h-3 text-[#6BB11E]" />
+            Ask AI
           </button>
           <button
             type="button"
             onClick={() => setView('help')}
             className={view === 'help' ? 'text-[#6BB11E]' : 'text-white/80'}
           >
-            Help & Contact
+            Help
           </button>
           <button
             type="button"
             onClick={handleOpenManager}
             className="text-white/90"
           >
-            Manager
+            Portal
           </button>
           {firebaseUser && (
             <button
@@ -489,12 +546,24 @@ const MainShell: React.FC = () => {
             societies={societies}
             onBackToMarketplace={() => setView('marketplace')}
           />
+        ) : view === 'managers' ? (
+          <ManagersSection
+            managers={publicManagers}
+            societies={societies}
+            onViewSociety={(socId) => {
+              setSelectedSocietyId(socId);
+              setView('marketplace');
+            }}
+            onBackToMarketplace={() => setView('marketplace')}
+          />
         ) : (
           <>
             <SocietySelectorSection
               societies={societies}
+              managers={publicManagers}
               selectedSocietyId={selectedSocietyId}
               onSelectSociety={setSelectedSocietyId}
+              onOpenManagersTab={() => setView('managers')}
               searchQuery={societySearch}
               onSearchChange={setSocietySearch}
               liveCountsBySociety={liveCountsBySociety}
@@ -603,6 +672,20 @@ const MainShell: React.FC = () => {
         }}
       />
 
+      <AIConsultantWidget
+        open={aiOpen}
+        onOpenChange={setAiOpen}
+        societies={societies}
+        listings={listings}
+        managers={publicManagers}
+        onViewSociety={(socId) => {
+          setSelectedSocietyId(socId);
+          setView('marketplace');
+          window.scrollTo({top: 0, behavior: 'smooth'});
+        }}
+        onInquireListing={(item) => setInterestedListing(item)}
+      />
+
       {/* User's Own Submissions & Escrow Leads Modal */}
       {myActivityOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
@@ -633,8 +716,16 @@ const MainShell: React.FC = () => {
                         className="p-3 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 flex items-center justify-between gap-2"
                       >
                         <div>
-                          <div className="font-bold text-[#111111]">
-                            {l.sizeLabel} {l.propertyType} — {l.societyName} ({l.blockName})
+                          <div className="inline-flex items-center gap-1.5 font-bold text-[#111111]">
+                            <SocietyLogo
+                              societyId={l.societyId}
+                              societyName={l.societyName}
+                              societies={societies}
+                              size="xs"
+                            />
+                            <span>
+                              {l.sizeLabel} {l.propertyType} — {l.societyName} ({l.blockName})
+                            </span>
                           </div>
                           <div className="text-[#1F3B08] font-mono font-semibold">
                             {formatPkrPrice(l.pricePkr, l.purpose)}
@@ -677,7 +768,15 @@ const MainShell: React.FC = () => {
                       >
                         <div>
                           <div className="font-bold text-[#111111]">{ld.listingSummary}</div>
-                          <div className="text-[#5A6558]">{ld.societyName}</div>
+                          <div className="inline-flex items-center gap-1.5 text-[#5A6558] mt-0.5">
+                            <SocietyLogo
+                              societyId={ld.societyId}
+                              societyName={ld.societyName}
+                              societies={societies}
+                              size="xs"
+                            />
+                            <span>{ld.societyName}</span>
+                          </div>
                         </div>
                         <span className="px-2 py-0.5 rounded bg-[#1F3B08] text-white font-bold">
                           {ld.status}

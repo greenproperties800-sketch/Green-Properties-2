@@ -55,13 +55,13 @@ service cloud.firestore {
 
     function isValidSociety(data) {
       return data.keys().hasAll([
-        'id', 'name', 'city', 'description', 'isComingSoon', 'approvalAuthority',
+        'id', 'name', 'city', 'logoUrl', 'description', 'isComingSoon', 'approvalAuthority',
         'nocNumber', 'transferOffice', 'helpline', 'developedBlocks', 'underDevelopedBlocks',
         'predefinedSizes', 'allowSellFlow', 'allowRentFlow', 'allowUnderDeveloped', 'allowPlotNumber',
         'agentName', 'agentPhone', 'agentDesignation', 'liveCount', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'id', 'name', 'city', 'description', 'isComingSoon', 'approvalAuthority',
+        'id', 'name', 'city', 'logoUrl', 'description', 'isComingSoon', 'approvalAuthority',
         'nocNumber', 'transferOffice', 'helpline', 'developedBlocks', 'underDevelopedBlocks',
         'predefinedSizes', 'allowSellFlow', 'allowRentFlow', 'allowUnderDeveloped', 'allowPlotNumber',
         'agentName', 'agentPhone', 'agentDesignation', 'liveCount', 'createdAt', 'updatedAt'
@@ -69,6 +69,7 @@ service cloud.firestore {
       isValidId(data.id) &&
       data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
       data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
+      data.logoUrl is string && data.logoUrl.size() <= 200000 &&
       data.description is string && data.description.size() <= 600 &&
       data.isComingSoon is bool &&
       data.approvalAuthority in [
@@ -199,11 +200,11 @@ service cloud.firestore {
     function isValidManager(data) {
       return data.keys().hasAll([
         'id', 'societyId', 'societyName', 'fullName', 'email', 'phoneNumber',
-        'isActive', 'createdAt', 'updatedAt'
+        'officeAddress', 'photoUrl', 'description', 'isActive', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'id', 'societyId', 'societyName', 'fullName', 'email', 'phoneNumber',
-        'isActive', 'createdAt', 'updatedAt'
+        'officeAddress', 'photoUrl', 'description', 'isActive', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isValidId(data.societyId) &&
@@ -211,6 +212,9 @@ service cloud.firestore {
       data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
       data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
       data.phoneNumber is string && data.phoneNumber.size() <= 20 &&
+      data.officeAddress is string && data.officeAddress.size() <= 300 &&
+      data.photoUrl is string && data.photoUrl.size() <= 200000 &&
+      data.description is string && data.description.size() <= 800 &&
       data.isActive is bool &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
@@ -372,10 +376,29 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isAdmin();
     }
 
-    // 7. Housing Society Managers Registry (PII isolated, zero-knowledge, Admin-only)
+    // 7. Housing Society Managers Registry (Admin-only auth registry)
     match /managers/{managerId} {
       allow get: if isValidId(managerId) && isAdmin();
       allow list: if isAdmin();
+      allow create: if isValidId(managerId) && isAdmin() &&
+        isValidManager(incoming()) &&
+        incoming().id == managerId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/societies/$(incoming().societyId));
+      allow update: if isValidId(managerId) && isAdmin() &&
+        isValidManager(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/societies/$(incoming().societyId));
+      allow delete: if isValidId(managerId) && isAdmin();
+    }
+
+    // 8. Public Housing Society Managers Directory (Active-only public read, Admin write)
+    match /publicManagers/{managerId} {
+      allow get: if isValidId(managerId) && (existing().isActive == true || isAdmin());
+      allow list: if existing().isActive == true || isAdmin();
       allow create: if isValidId(managerId) && isAdmin() &&
         isValidManager(incoming()) &&
         incoming().id == managerId &&

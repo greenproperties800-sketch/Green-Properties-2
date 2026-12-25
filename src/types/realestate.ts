@@ -57,6 +57,10 @@ export const VALIDATION_LIMITS = {
   maxSizesPerList: 40,
   leadMessageMaxLength: 600,
   adminNotesMaxLength: 1000,
+  officeAddressMaxLength: 300,
+  managerPhotoUrlMaxLength: 200000,
+  managerDescriptionMaxLength: 800,
+  societyLogoUrlMaxLength: 200000,
 } as const;
 
 export const DEFAULT_PREDEFINED_SIZES: string[] = [
@@ -86,6 +90,7 @@ export interface HousingSociety {
   id: string;
   name: string;
   city: string;
+  logoUrl?: string;
   description: string;
   isComingSoon: boolean;
   approvalAuthority: ApprovalAuthority;
@@ -176,6 +181,9 @@ export interface SocietyManager {
   fullName: string;
   email: string;
   phoneNumber: string;
+  officeAddress: string;
+  photoUrl: string;
+  description: string;
   isActive: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;

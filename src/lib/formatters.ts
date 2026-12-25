@@ -173,6 +173,98 @@ export async function uploadCompressedPhoto(
   }
 }
 
+export async function uploadManagerPhoto(file: File, managerId: string): Promise<string> {
+  const compressedDataUrl = await compressImageToDataUrl(file, 480, 0.72);
+  try {
+    const blob = await dataUrlToBlob(compressedDataUrl);
+    const storageRef = ref(storage, `managers/${managerId}/avatar_${Date.now()}.jpg`);
+    const uploadPromise = uploadBytes(storageRef, blob, {contentType: 'image/jpeg'}).then((snap) =>
+      getDownloadURL(snap.ref)
+    );
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('storage-timeout')), 4500)
+    );
+    return await Promise.race([uploadPromise, timeoutPromise]);
+  } catch {
+    return compressedDataUrl;
+  }
+}
+
+export async function uploadSocietyLogo(file: File, societyId: string): Promise<string> {
+  // Preserve transparency for PNG/WebP logos when small enough; otherwise scale to 320px
+  const isTransparentFriendly =
+    file.type === 'image/png' || file.type === 'image/webp' || file.type === 'image/svg+xml';
+
+  const logoDataUrl = await new Promise<string>((resolve, reject) => {
+    if (file.type === 'image/svg+xml') {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        if (result && result.length <= VALIDATION_LIMITS.societyLogoUrlMaxLength) {
+          resolve(result);
+        } else {
+          reject(new Error('SVG logo file is too large. Please upload a PNG or JPG logo under 150 KB.'));
+        }
+      };
+      reader.onerror = () => reject(new Error('Failed to read SVG logo file.'));
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const maxDim = 320;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const width = Math.max(1, Math.round(img.width * scale));
+      const height = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Canvas context unavailable'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      if (isTransparentFriendly) {
+        const pngUrl = canvas.toDataURL('image/png');
+        if (pngUrl.length <= 120000) {
+          resolve(pngUrl);
+          return;
+        }
+      }
+      let dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      if (dataUrl.length > 90000) {
+        dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+      }
+      resolve(dataUrl);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Failed to decode selected logo image.'));
+    };
+    img.src = objectUrl;
+  });
+
+  try {
+    const blob = await dataUrlToBlob(logoDataUrl);
+    const contentType = blob.type || (file.type || 'image/png');
+    const ext = contentType.includes('svg') ? 'svg' : contentType.includes('png') ? 'png' : 'jpg';
+    const storageRef = ref(storage, `societies/${societyId}/logo_${Date.now()}.${ext}`);
+    const uploadPromise = uploadBytes(storageRef, blob, {contentType}).then((snap) =>
+      getDownloadURL(snap.ref)
+    );
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('storage-timeout')), 4500)
+    );
+    return await Promise.race([uploadPromise, timeoutPromise]);
+  } catch {
+    return logoDataUrl;
+  }
+}
+
 export async function uploadWalkthroughVideo(
   file: File,
   listingId: string

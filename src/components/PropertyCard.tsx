@@ -6,7 +6,6 @@ import {
   Images,
   MapPin,
   Play,
-  ShieldCheck,
 } from 'lucide-react';
 import {
   extractYouTubeVideoId,
@@ -14,15 +13,18 @@ import {
   formatPkrPrice,
 } from '../lib/formatters';
 import {PropertyListing} from '../types/realestate';
+import {SocietyLogo} from './SocietyLogo';
 
 interface PropertyCardProps {
   listing: PropertyListing;
+  societyLogoUrl?: string;
   allowPlotNumber?: boolean;
   onInterested: (listing: PropertyListing) => void;
 }
 
 export const PropertyCard: React.FC<PropertyCardProps> = ({
   listing,
+  societyLogoUrl,
   allowPlotNumber = true,
   onInterested,
 }) => {
@@ -78,9 +80,14 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
               className="w-full h-full object-cover"
             />
           ) : (
-            <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#F5F7F4] to-[#E7EFE2] text-[#1F3B08] p-4 text-center">
-              <ShieldCheck className="w-8 h-8 text-[#6BB11E] mb-1.5" />
-              <span className="text-xs font-semibold">{listing.societyName}</span>
+            <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#F5F7F4] to-[#E7EFE2] text-[#1F3B08] p-4 text-center gap-2">
+              <SocietyLogo
+                societyId={listing.societyId}
+                societyName={listing.societyName}
+                logoUrl={societyLogoUrl}
+                size="xl"
+              />
+              <span className="text-xs font-bold">{listing.societyName}</span>
             </div>
           )}
 
@@ -195,13 +202,21 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           </div>
 
           {/* Society, Block & Optional Plot Number */}
-          <div className="text-sm font-semibold text-[#111111]">
-            {listing.societyName}
-            <span className="text-[#5A6558] font-normal">
-              {' '}
-              — {listing.blockName}
-              {allowPlotNumber && listing.plotNumber ? ` (${listing.plotNumber})` : ''}
-            </span>
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#111111]">
+            <SocietyLogo
+              societyId={listing.societyId}
+              societyName={listing.societyName}
+              logoUrl={societyLogoUrl}
+              size="sm"
+            />
+            <div className="min-w-0 leading-snug">
+              <span>{listing.societyName}</span>
+              <span className="text-[#5A6558] font-normal">
+                {' '}
+                — {listing.blockName}
+                {allowPlotNumber && listing.plotNumber ? ` (${listing.plotNumber})` : ''}
+              </span>
+            </div>
           </div>
 
           {/* Under-Developed Sale Financial Breakdown */}

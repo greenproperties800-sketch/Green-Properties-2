@@ -65,6 +65,10 @@
           "minLength": 2,
           "maxLength": 60
         },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 200000
+        },
         "description": {
           "type": "string",
           "maxLength": 600
@@ -140,6 +144,7 @@
         "id",
         "name",
         "city",
+        "logoUrl",
         "description",
         "isComingSoon",
         "approvalAuthority",
@@ -489,6 +494,18 @@
           "type": "string",
           "maxLength": 20
         },
+        "officeAddress": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 200000
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 800
+        },
         "isActive": {
           "type": "boolean"
         },
@@ -501,7 +518,7 @@
           "format": "date-time"
         }
       },
-      "required": ["id", "societyId", "societyName", "fullName", "email", "phoneNumber", "isActive", "createdAt", "updatedAt"]
+      "required": ["id", "societyId", "societyName", "fullName", "email", "phoneNumber", "officeAddress", "photoUrl", "description", "isActive", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -531,7 +548,11 @@
     },
     "/managers/{managerId}": {
       "schema": { "$ref": "#/entities/SocietyManager" },
-      "description": "Zero-knowledge Housing Society Manager registry readable and writable exclusively by Master Admin."
+      "description": "Housing Society Manager auth registry readable and writable exclusively by Master Admin."
+    },
+    "/publicManagers/{managerId}": {
+      "schema": { "$ref": "#/entities/SocietyManager" },
+      "description": "Public read-only Housing Society Manager directory cards (active only) displayed under housing societies and in the main Managers tab."
     }
   }
 }
