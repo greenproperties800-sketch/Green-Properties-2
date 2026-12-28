@@ -19,7 +19,7 @@ export const EscrowInterestModal: React.FC<EscrowInterestModalProps> = ({
   onClose,
   onRequireAuth,
 }) => {
-  const {firebaseUser, profile} = useAuth();
+  const {firebaseUser, profile, getIdToken} = useAuth();
   const [message, setMessage] = useState(
     'I would like to schedule an agency-verified viewing and review NDC / transfer paperwork.'
   );
@@ -39,20 +39,49 @@ export const EscrowInterestModal: React.FC<EscrowInterestModalProps> = ({
     setSubmitting(true);
     try {
       const leadId = `lead-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const listingSummary = `${listing.sizeLabel} ${listing.propertyType} · ${listing.blockName} (${formatPkrPrice(
+        listing.pricePkr,
+        listing.purpose
+      )})`;
+      const trimmedMessage =
+        message.trim() || 'Interested in property viewing via GREEN Properties Escrow.';
+
       await submitBuyerLead({
         id: leadId,
         listingId: listing.id,
-        listingSummary: `${listing.sizeLabel} ${listing.propertyType} · ${listing.blockName} (${formatPkrPrice(
-          listing.pricePkr,
-          listing.purpose
-        )})`,
+        listingSummary,
         societyId: listing.societyId,
         societyName: listing.societyName,
         buyerId: firebaseUser.uid,
         buyerName: profile.displayName,
         buyerPhone: profile.phoneNumber,
-        message: message.trim() || 'Interested in property viewing via GREEN Properties Escrow.',
+        message: trimmedMessage,
+        pricePkr: listing.pricePkr,
       });
+
+      // Immediately notify the dedicated housing society manager
+      const token = await getIdToken();
+      if (token) {
+        void fetch('/api/leads/notify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            id: leadId,
+            listingId: listing.id,
+            listingSummary,
+            societyId: listing.societyId,
+            societyName: listing.societyName,
+            buyerName: profile.displayName,
+            buyerPhone: profile.phoneNumber,
+            message: trimmedMessage,
+            pricePkr: listing.pricePkr,
+          }),
+        }).catch(() => {});
+      }
+
       setSubmitted(true);
     } catch (err) {
       setError(

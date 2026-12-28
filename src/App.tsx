@@ -295,6 +295,24 @@ const MainShell: React.FC = () => {
     }
   };
 
+  const handleInterestedClick = (item: PropertyListing) => {
+    setInterestedListing(item);
+    void fetch('/api/interest/click', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        societyId: item.societyId,
+        societyName: item.societyName,
+        listingId: item.id,
+        listingSummary: `${item.sizeLabel} ${item.propertyType} · ${item.blockName} (${formatPkrPrice(
+          item.pricePkr,
+          item.purpose
+        )})`,
+        userName: profile?.displayName || 'Marketplace Visitor',
+      }),
+    }).catch(() => {});
+  };
+
   if (view === 'admin' && isAdminAuthorized) {
     return (
       <>
@@ -575,7 +593,7 @@ const MainShell: React.FC = () => {
               loading={loadingData}
               selectedSocietyId={selectedSocietyId}
               onSelectSociety={setSelectedSocietyId}
-              onInterested={(item) => setInterestedListing(item)}
+              onInterested={handleInterestedClick}
             />
           </>
         )}
@@ -683,7 +701,7 @@ const MainShell: React.FC = () => {
           setView('marketplace');
           window.scrollTo({top: 0, behavior: 'smooth'});
         }}
-        onInquireListing={(item) => setInterestedListing(item)}
+        onInquireListing={handleInterestedClick}
       />
 
       {/* User's Own Submissions & Escrow Leads Modal */}

@@ -1,7 +1,9 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   BarChart3,
+  Bell,
   Building2,
+  CheckCheck,
   CheckCircle2,
   ClipboardCheck,
   Edit3,
@@ -9,12 +11,17 @@ import {
   ImagePlus,
   LogOut,
   MapPin,
+  MousePointerClick,
+  Phone,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Settings2,
   ShieldAlert,
   Trash2,
+  TrendingUp,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -34,8 +41,11 @@ import {SocietyLogo} from './SocietyLogo';
 import {
   ApprovalAuthority,
   AreaStatus,
+  BuyerLead,
   DEFAULT_PREDEFINED_SIZES,
   HousingSociety,
+  InterestClickEvent,
+  LeadStatus,
   ListingPurpose,
   ListingStatus,
   PropertyCategory,
@@ -43,11 +53,20 @@ import {
   PropertyType,
   RejectionTag,
   SocietyAnalytics,
+  SocietyInterestSummary,
   VALIDATION_LIMITS,
 } from '../types/realestate';
 
-type ManagerTab = 'analytics' | 'audits' | 'listings' | 'society';
+type ManagerTab = 'analytics' | 'leads' | 'audits' | 'listings' | 'society';
 type AuditFilterTab = 'PENDING' | 'DISAPPROVED' | 'APPROVED' | 'ALL';
+
+const LEAD_STAGES: LeadStatus[] = [
+  'NEW',
+  'CONTACTED',
+  'VIEWING_SCHEDULED',
+  'DEAL_IN_PROGRESS',
+  'CLOSED',
+];
 
 const COMMON_PAKISTAN_SIZES = [
   '3 Marla',
@@ -105,6 +124,12 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [society, setSociety] = useState<HousingSociety | null>(null);
   const [listings, setListings] = useState<PropertyListing[]>([]);
   const [analytics, setAnalytics] = useState<SocietyAnalytics | null>(null);
+  const [leads, setLeads] = useState<BuyerLead[]>([]);
+  const [recentClicks, setRecentClicks] = useState<InterestClickEvent[]>([]);
+  const [interestSummary, setInterestSummary] = useState<SocietyInterestSummary | null>(null);
+  const [leadStageFilter, setLeadStageFilter] = useState<'ALL' | LeadStatus>('ALL');
+  const [leadNotesDraft, setLeadNotesDraft] = useState<Record<string, string>>({});
+  const [leadValueDraft, setLeadValueDraft] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [revokedMsg, setRevokedMsg] = useState('');
   const [bannerMsg, setBannerMsg] = useState('');
@@ -162,6 +187,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       setSociety(serverSociety || fallback);
       setListings(Array.isArray(data?.listings) ? (data.listings as PropertyListing[]) : []);
       setAnalytics((data?.analytics as SocietyAnalytics) || null);
+      setLeads(Array.isArray(data?.leads) ? (data.leads as BuyerLead[]) : []);
+      setRecentClicks(
+        Array.isArray(data?.recentInterestClicks)
+          ? (data.recentInterestClicks as InterestClickEvent[])
+          : []
+      );
+      setInterestSummary((data?.interestSummary as SocietyInterestSummary) || null);
     } catch (err) {
       setErrorMsg(formatAppError(err, 'Failed to connect to society workspace.'));
     } finally {
@@ -169,9 +201,100 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     }
   }, [getAuthHeaders, activeManager, fallbackSocieties, handleAuthFailure]);
 
+  const refreshLeads = useCallback(async () => {
+    if (!activeManager) return;
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/manager/leads', {headers});
+      const data = await parseApiJson(res);
+      if (res.ok && data) {
+        setLeads(Array.isArray(data.leads) ? (data.leads as BuyerLead[]) : []);
+        setRecentClicks(
+          Array.isArray(data.recentInterestClicks)
+            ? (data.recentInterestClicks as InterestClickEvent[])
+            : []
+        );
+        if (data.interestSummary) {
+          setInterestSummary(data.interestSummary as SocietyInterestSummary);
+        }
+      }
+    } catch {
+      // silent background refresh
+    }
+  }, [activeManager, getAuthHeaders]);
+
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  // Lightweight live notification poll every 25 seconds
+  useEffect(() => {
+    if (!activeManager) return;
+    const id = window.setInterval(() => {
+      void refreshLeads();
+    }, 25_000);
+    return () => window.clearInterval(id);
+  }, [activeManager, refreshLeads]);
+
+  const handleMarkNotificationsRead = async () => {
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/manager/notifications/mark-read', {
+        method: 'POST',
+        headers,
+      });
+      const data = await parseApiJson(res);
+      if (res.ok && data?.interestSummary) {
+        setInterestSummary(data.interestSummary as SocietyInterestSummary);
+        setLeads((prev) => prev.map((l) => ({...l, managerRead: true})));
+        setRecentClicks((prev) => prev.map((c) => ({...c, isReadByManager: true})));
+        setBannerMsg('All buyer interest notifications marked as read.');
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleUpdateLead = async (lead: BuyerLead, nextStatus: LeadStatus) => {
+    setErrorMsg('');
+    const notes = leadNotesDraft[lead.id] ?? lead.adminNotes;
+    const rawVal = leadValueDraft[lead.id];
+    const parsedVal =
+      rawVal !== undefined && rawVal.trim() !== '' ? Number(rawVal) : lead.closedDealValuePkr;
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/manager/leads/${encodeURIComponent(lead.id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          status: nextStatus,
+          adminNotes: notes,
+          ...(parsedVal !== undefined && Number.isFinite(parsedVal) && parsedVal >= 0
+            ? {closedDealValuePkr: parsedVal}
+            : {}),
+        }),
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok || !data?.lead) {
+        if (!handleAuthFailure(res.status, String(data?.error || ''))) {
+          setErrorMsg(String(data?.error || 'Could not update buyer lead.'));
+        }
+        return;
+      }
+      const updated = data.lead as BuyerLead;
+      setLeads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+      if (data.interestSummary) {
+        setInterestSummary(data.interestSummary as SocietyInterestSummary);
+      }
+      setBannerMsg(
+        nextStatus === 'CLOSED'
+          ? `Deal marked CLOSED for ${lead.listingSummary} — credited to your performance report.`
+          : `Updated lead "${lead.buyerName}" to ${nextStatus}.`
+      );
+    } catch (err) {
+      setErrorMsg(formatAppError(err, 'Failed to update lead status.'));
+    }
+  };
 
   const handleModerate = async (
     listing: PropertyListing,
@@ -275,6 +398,18 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     });
   }, [listings, invSearch, invStatus]);
 
+  const filteredLeads = useMemo(() => {
+    if (leadStageFilter === 'ALL') return leads;
+    return leads.filter((l) => l.status === leadStageFilter);
+  }, [leads, leadStageFilter]);
+
+  const unreadLeadsCount = useMemo(
+    () => leads.filter((l) => !l.managerRead && l.status === 'NEW').length,
+    [leads]
+  );
+  const unreadClicksCount = interestSummary?.unreadClicks ?? 0;
+  const totalUnreadAlerts = unreadLeadsCount + unreadClicksCount;
+
   if (revokedMsg) {
     return (
       <div className="min-h-screen bg-[#F5F7F4] flex items-center justify-center p-4">
@@ -347,14 +482,21 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center gap-1 overflow-x-auto pb-0">
           {(
             [
-              {id: 'analytics', label: 'Analytics & Overview', icon: BarChart3},
+              {id: 'analytics', label: 'Analytics & Overview', icon: BarChart3, badge: 0},
+              {
+                id: 'leads',
+                label: `Buyer Interest & Leads (${leads.length})`,
+                icon: Users,
+                badge: totalUnreadAlerts,
+              },
               {
                 id: 'audits',
                 label: `Approve / Disapprove (${analytics?.pending ?? listings.filter((l) => l.status === 'PENDING').length})`,
                 icon: ClipboardCheck,
+                badge: 0,
               },
-              {id: 'listings', label: `Society Real Estate (${listings.length})`, icon: Building2},
-              {id: 'society', label: 'Manage Society Page', icon: Settings2},
+              {id: 'listings', label: `Society Real Estate (${listings.length})`, icon: Building2, badge: 0},
+              {id: 'society', label: 'Manage Society Page', icon: Settings2, badge: 0},
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -371,7 +513,12 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                {t.label}
+                <span>{t.label}</span>
+                {t.badge > 0 && (
+                  <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-[#0F3A1A] text-[10px] font-extrabold animate-pulse">
+                    {t.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -397,6 +544,35 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           </div>
         )}
 
+        {!loading && totalUnreadAlerts > 0 && (
+          <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-amber-950">
+              <Bell className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 animate-pulse" />
+              <div>
+                <strong>New Buyer Interest in {society?.name || activeManager?.societyName}:</strong>{' '}
+                {unreadLeadsCount} new inquiry lead(s) and {unreadClicksCount} new Interested click(s) waiting for your review.
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('leads')}
+                className="px-3.5 py-1.5 rounded-lg bg-[#1F3B08] text-white text-xs font-bold hover:bg-[#0F3A1A] cursor-pointer"
+              >
+                View Buyer Interest
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleMarkNotificationsRead()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-950 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                Mark Read
+              </button>
+            </div>
+          </div>
+        )}
+
         {loading ? (
           <div className="py-16 text-center text-sm text-[#5A6558]">
             Loading {activeManager?.societyName} workspace...
@@ -412,10 +588,19 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     {label: 'Approved & Live', value: String(analytics.approved)},
                     {label: 'Pending Approval', value: String(analytics.pending)},
                     {label: 'Disapproved', value: String(analytics.disapproved)},
+                    {label: 'Interested Clicks', value: String(interestSummary?.totalClicks ?? 0)},
+                    {label: 'Buyer Leads Received', value: String(interestSummary?.totalLeads ?? leads.length)},
+                    {label: 'Deals Closed', value: String(interestSummary?.closedDeals ?? 0)},
+                    {
+                      label: 'Closed Deal Volume',
+                      value: interestSummary?.closedValuePkr
+                        ? formatCompactPkr(interestSummary.closedValuePkr)
+                        : '—',
+                    },
                     {label: 'Total Sell Inventory', value: formatCompactPkr(analytics.totalSellValuePkr)},
                     {label: 'Avg. Sell Price', value: analytics.avgSellPricePkr ? formatCompactPkr(analytics.avgSellPricePkr) : '—'},
                     {label: 'Avg. Monthly Rent', value: analytics.avgMonthlyRentPkr ? formatCompactPkr(analytics.avgMonthlyRentPkr) : '—'},
-                    {label: 'Video Tours Added', value: String(analytics.withVideoCount)},
+                    {label: 'Lead Conversion Rate', value: `${interestSummary?.conversionRate ?? 0}%`},
                   ].map((kpi) => (
                     <div
                       key={kpi.label}
@@ -428,6 +613,51 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </div>
                   ))}
                 </div>
+
+                {interestSummary && (
+                  <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-[#111111] flex items-center gap-1.5">
+                        <TrendingUp className="w-4 h-4 text-[#6BB11E]" />
+                        Monthly Buyer Interest &amp; Deals ({new Date().getFullYear()})
+                      </h3>
+                      <span className="text-[11px] font-semibold text-[#5A6558]">
+                        This Month: {interestSummary.monthlyClicks} clicks · {interestSummary.monthlyLeads} leads · {interestSummary.monthlyClosedDeals} closed
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-6 sm:grid-cols-12 gap-1.5 items-end h-28 pt-2">
+                      {interestSummary.monthlySeries.map((b) => {
+                        const maxVal = Math.max(
+                          1,
+                          ...interestSummary.monthlySeries.map((x) => x.leads + x.interestClicks)
+                        );
+                        const total = b.leads + b.interestClicks;
+                        const pct = total > 0 ? Math.max(12, Math.round((total / maxVal) * 100)) : 6;
+                        return (
+                          <div key={b.key} className="flex flex-col items-center gap-1 h-full justify-end">
+                            <span className="text-[9px] font-mono font-bold text-[#1F3B08]">
+                              {total > 0 ? total : ''}
+                            </span>
+                            <div
+                              title={`${b.label}: ${b.interestClicks} clicks, ${b.leads} leads, ${b.closedDeals} closed`}
+                              className={`w-full rounded-t ${
+                                b.closedDeals > 0
+                                  ? 'bg-[#1F3B08]'
+                                  : total > 0
+                                  ? 'bg-[#6BB11E]'
+                                  : 'bg-[#E6ECE3]'
+                              }`}
+                              style={{height: `${pct}%`}}
+                            />
+                            <span className="text-[9px] font-semibold text-[#5A6558]">
+                              {b.label.split(' ')[0]}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <BreakdownCard title="Listings by Block" data={analytics.byBlock} total={analytics.total} />
@@ -445,6 +675,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('leads')}
+                      className="px-4 py-2 rounded-xl bg-[#6BB11E] text-[#0F3A1A] text-xs font-extrabold hover:bg-[#5ea116] cursor-pointer"
+                    >
+                      Open Buyer Interest ({leads.length})
+                    </button>
                     <button
                       type="button"
                       onClick={() => setActiveTab('audits')}
@@ -469,6 +706,217 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     >
                       Edit Society Page
                     </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 1B. DEDICATED SOCIETY BUYER INTEREST & LEADS NOTIFICATIONS */}
+            {activeTab === 'leads' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                  {[
+                    {label: 'Total Interest Clicks', value: String(interestSummary?.totalClicks ?? 0)},
+                    {label: 'Submitted Leads', value: String(interestSummary?.totalLeads ?? leads.length)},
+                    {label: 'This Month Leads', value: String(interestSummary?.monthlyLeads ?? 0)},
+                    {label: 'This Year Leads', value: String(interestSummary?.yearlyLeads ?? 0)},
+                    {label: 'Deals Closed', value: String(interestSummary?.closedDeals ?? 0)},
+                  ].map((k) => (
+                    <div key={k.label} className="bg-white rounded-2xl border border-[#1F3B08]/12 p-3.5">
+                      <div className="text-[11px] font-medium text-[#5A6558]">{k.label}</div>
+                      <div className="mt-1 text-xl font-extrabold text-[#1F3B08] tabular-nums">{k.value}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  {/* Leads CRM (Left 2 columns) */}
+                  <div className="lg:col-span-2 bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-sm font-bold text-[#111111]">
+                          {society?.name || activeManager?.societyName} — Escrow Buyer Leads
+                        </h2>
+                        <p className="text-[11px] text-[#5A6558]">
+                          Strictly isolated to your assigned housing society. Mark deals <strong>CLOSED</strong> to record your monthly &amp; yearly performance.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void refreshLeads()}
+                          className="p-2 rounded-lg border border-[#1F3B08]/15 bg-[#F5F7F4] hover:bg-[#EAF4DC] text-[#1F3B08] cursor-pointer"
+                          title="Refresh notifications"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        </button>
+                        <select
+                          value={leadStageFilter}
+                          onChange={(e) => setLeadStageFilter(e.target.value as 'ALL' | LeadStatus)}
+                          className="px-3 py-1.5 rounded-lg bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs font-semibold"
+                        >
+                          <option value="ALL">All Stages ({leads.length})</option>
+                          {LEAD_STAGES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {filteredLeads.length === 0 ? (
+                      <div className="py-10 text-center text-xs text-[#5A6558] border border-dashed border-[#1F3B08]/15 rounded-xl">
+                        No buyer interest leads in this stage yet for {society?.name || activeManager?.societyName}.
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {filteredLeads.map((lead) => (
+                          <div
+                            key={lead.id}
+                            className={`p-4 rounded-xl border space-y-3 text-xs ${
+                              !lead.managerRead && lead.status === 'NEW'
+                                ? 'bg-amber-50/70 border-amber-300'
+                                : 'bg-[#F5F7F4]/60 border-[#1F3B08]/15'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {!lead.managerRead && lead.status === 'NEW' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-400 text-[#0F3A1A] text-[10px] font-extrabold">
+                                      NEW
+                                    </span>
+                                  )}
+                                  <span className="font-bold text-[#1F3B08]">{lead.listingSummary}</span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#5A6558]">
+                                  <span>
+                                    Buyer: <strong className="text-[#111111]">{lead.buyerName}</strong>
+                                  </span>
+                                  {lead.buyerPhone && (
+                                    <span className="inline-flex items-center gap-1 font-mono text-[#1F3B08] font-semibold">
+                                      <Phone className="w-3 h-3" />
+                                      {lead.buyerPhone}
+                                    </span>
+                                  )}
+                                  <span>
+                                    {typeof lead.createdAt === 'string'
+                                      ? new Date(lead.createdAt).toLocaleString()
+                                      : ''}
+                                  </span>
+                                </div>
+                              </div>
+                              <select
+                                value={lead.status}
+                                onChange={(e) => void handleUpdateLead(lead, e.target.value as LeadStatus)}
+                                className="px-2.5 py-1.5 rounded-lg bg-white border border-[#1F3B08]/25 text-xs font-bold text-[#1F3B08]"
+                              >
+                                {LEAD_STAGES.map((st) => (
+                                  <option key={st} value={st}>
+                                    {st}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {lead.message && (
+                              <p className="text-xs text-[#111111] bg-white p-2.5 rounded-lg border border-[#1F3B08]/10">
+                                “{lead.message}”
+                              </p>
+                            )}
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <input
+                                type="number"
+                                min={0}
+                                value={
+                                  leadValueDraft[lead.id] ??
+                                  (lead.closedDealValuePkr ? String(lead.closedDealValuePkr) : lead.pricePkr ? String(lead.pricePkr) : '')
+                                }
+                                onChange={(e) =>
+                                  setLeadValueDraft((prev) => ({...prev, [lead.id]: e.target.value}))
+                                }
+                                placeholder="Deal Value (PKR)"
+                                className="px-3 py-2 rounded-lg bg-white border border-[#1F3B08]/15 text-xs font-mono"
+                              />
+                              <input
+                                type="text"
+                                value={leadNotesDraft[lead.id] ?? lead.adminNotes}
+                                onChange={(e) =>
+                                  setLeadNotesDraft((prev) => ({...prev, [lead.id]: e.target.value}))
+                                }
+                                placeholder="Follow-up / viewing / token notes..."
+                                className="px-3 py-2 rounded-lg bg-white border border-[#1F3B08]/15 text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleUpdateLead(lead, lead.status)}
+                                className="px-3 py-2 rounded-lg bg-[#1F3B08] hover:bg-[#0F3A1A] text-white text-xs font-bold cursor-pointer"
+                              >
+                                Save Progress
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right Column: Live "Interested" Click Notifications Feed */}
+                  <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-3 h-fit">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-[#111111] flex items-center gap-1.5">
+                        <MousePointerClick className="w-4 h-4 text-[#6BB11E]" />
+                        Interested Click Feed
+                      </h3>
+                      <span className="text-[11px] font-mono font-bold text-[#1F3B08]">
+                        {interestSummary?.totalClicks ?? 0} total
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#5A6558]">
+                      Real-time notifications whenever visitors click <strong>Interested</strong> on properties in {society?.name || activeManager?.societyName}.
+                    </p>
+                    {recentClicks.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-[#5A6558] border border-dashed border-[#1F3B08]/15 rounded-xl">
+                        No clicks recorded yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1">
+                        {recentClicks.map((clk) => (
+                          <div
+                            key={clk.id}
+                            className={`p-2.5 rounded-xl border text-[11px] space-y-0.5 ${
+                              !clk.isReadByManager
+                                ? 'bg-amber-50 border-amber-300'
+                                : 'bg-[#F5F7F4] border-[#1F3B08]/10'
+                            }`}
+                          >
+                            <div className="font-bold text-[#111111] flex items-center justify-between gap-1">
+                              <span className="truncate">{clk.userName || 'Marketplace Visitor'}</span>
+                              {!clk.isReadByManager && (
+                                <span className="text-[9px] font-extrabold px-1 py-0.5 rounded bg-amber-400 text-[#0F3A1A]">
+                                  NEW
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[#1F3B08] font-medium truncate">{clk.listingSummary}</div>
+                            <div className="text-[10px] text-[#5A6558]">
+                              {new Date(clk.createdAt).toLocaleString()}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {totalUnreadAlerts > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkNotificationsRead()}
+                        className="w-full py-2 rounded-lg bg-[#F5F7F4] hover:bg-[#EAF4DC] border border-[#1F3B08]/15 text-xs font-bold text-[#1F3B08] cursor-pointer"
+                      >
+                        Mark All Notifications Read
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -643,6 +1091,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           <th className="py-2.5 pr-3 font-semibold">Property</th>
                           <th className="py-2.5 pr-3 font-semibold">Block / Plot</th>
                           <th className="py-2.5 pr-3 font-semibold">Status</th>
+                          <th className="py-2.5 pr-3 font-semibold text-center">Interest</th>
                           <th className="py-2.5 pr-3 font-semibold text-right">PKR Price</th>
                           <th className="py-2.5 pl-3 font-semibold text-right">Actions</th>
                         </tr>
@@ -673,6 +1122,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                 }`}
                               >
                                 {item.status}
+                              </span>
+                            </td>
+                            <td className="py-3 pr-3 text-center">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F5F7F4] border border-[#1F3B08]/12 font-mono text-[11px] font-bold text-[#1F3B08]">
+                                {interestSummary?.byListingClicks?.[item.id] ?? 0}
                               </span>
                             </td>
                             <td className="py-3 pr-3 text-right font-mono font-bold text-[#1F3B08] tabular-nums">

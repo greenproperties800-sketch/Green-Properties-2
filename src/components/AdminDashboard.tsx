@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   AlertTriangle,
+  BarChart3,
   Building2,
   CheckCircle2,
   ClipboardCheck,
@@ -18,6 +19,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  TrendingUp,
   UserCog,
   Users,
   X,
@@ -50,6 +52,7 @@ import {
   adminSaveManager,
   adminSaveSociety,
   adminUpdateLeadStatus,
+  adminUpsertSyncedLead,
   fetchAdminAllListings,
   fetchAdminLeads,
   fetchAdminManagers,
@@ -66,6 +69,8 @@ import {
   ListingPurpose,
   ListingSellerContact,
   ListingStatus,
+  ManagerPerformanceSummary,
+  MonthlyPerformanceBucket,
   PropertyCategory,
   PropertyListing,
   PropertyType,
@@ -74,8 +79,31 @@ import {
   VALIDATION_LIMITS,
 } from '../types/realestate';
 
-type AdminTab = 'overview' | 'audits' | 'inventory' | 'societies' | 'managers' | 'leads';
+type AdminTab =
+  | 'overview'
+  | 'audits'
+  | 'inventory'
+  | 'societies'
+  | 'managers'
+  | 'performance'
+  | 'leads';
 type AuditFilterTab = 'PENDING' | 'DISAPPROVED' | 'APPROVED' | 'ALL';
+type PerfPeriod = 'monthly' | 'yearly' | 'all';
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
 
 async function parseApiJson(res: Response): Promise<Record<string, unknown> | null> {
   const ct = res.headers.get('content-type') || '';
@@ -151,8 +179,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Pending manager workspace sync state
   const [pendingSyncSocieties, setPendingSyncSocieties] = useState<HousingSociety[]>([]);
   const [pendingSyncListings, setPendingSyncListings] = useState<PropertyListing[]>([]);
+  const [pendingSyncLeads, setPendingSyncLeads] = useState<BuyerLead[]>([]);
   const [pendingDeletedIds, setPendingDeletedIds] = useState<string[]>([]);
   const [syncingPending, setSyncingPending] = useState(false);
+
+  // Manager Performance & User Interest state
+  const nowDate = new Date();
+  const [perfPeriod, setPerfPeriod] = useState<PerfPeriod>('monthly');
+  const [perfYear, setPerfYear] = useState<number>(nowDate.getFullYear());
+  const [perfMonth, setPerfMonth] = useState<number>(nowDate.getMonth() + 1);
+  const [perfManagerFilter, setPerfManagerFilter] = useState<string>('ALL');
+  const [perfYears, setPerfYears] = useState<number[]>([nowDate.getFullYear()]);
+  const [perfTotals, setPerfTotals] = useState<{
+    totalClicks: number;
+    totalLeads: number;
+    newLeads: number;
+    closedDeals: number;
+    closedValuePkr: number;
+    conversionRate: number;
+    monthlyClicks: number;
+    monthlyLeads: number;
+    monthlyClosedDeals: number;
+    yearlyClicks: number;
+    yearlyLeads: number;
+    yearlyClosedDeals: number;
+  } | null>(null);
+  const [perfSeries, setPerfSeries] = useState<MonthlyPerformanceBucket[]>([]);
+  const [perfManagers, setPerfManagers] = useState<ManagerPerformanceSummary[]>([]);
+  const [bySocietyClicks, setBySocietyClicks] = useState<Record<string, number>>({});
 
   // Manager management modal state
   const [creatingManager, setCreatingManager] = useState(false);
@@ -185,10 +239,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Leads CRM state
   const [leadStageFilter, setLeadStageFilter] = useState<'ALL' | LeadStatus>('ALL');
+  const [leadSocietyFilter, setLeadSocietyFilter] = useState<string>('ALL');
   const [leadNotesDraft, setLeadNotesDraft] = useState<Record<string, string>>({});
+  const [leadValueDraft, setLeadValueDraft] = useState<Record<string, string>>({});
+
+  const fetchPerformanceReport = useCallback(
+    async (targetYear: number, targetMonth: number) => {
+      if (!isAdminFirebase) return;
+      const token = await getIdToken();
+      if (!token) return;
+      try {
+        const res = await fetch(
+          `/api/admin/performance?year=${encodeURIComponent(String(targetYear))}&month=${encodeURIComponent(String(targetMonth))}`,
+          {headers: {Authorization: `Bearer ${token}`}}
+        );
+        const data = await parseApiJson(res);
+        if (res.ok && data) {
+          if (Array.isArray(data.availableYears) && data.availableYears.length > 0) {
+            setPerfYears(data.availableYears as number[]);
+          }
+          if (data.totals) {
+            setPerfTotals(data.totals as NonNullable<typeof perfTotals>);
+          }
+          if (Array.isArray(data.overallMonthlySeries)) {
+            setPerfSeries(data.overallMonthlySeries as MonthlyPerformanceBucket[]);
+          }
+          if (Array.isArray(data.managers)) {
+            setPerfManagers(data.managers as ManagerPerformanceSummary[]);
+          }
+          if (data.bySocietyClicks && typeof data.bySocietyClicks === 'object') {
+            setBySocietyClicks(data.bySocietyClicks as Record<string, number>);
+          }
+        }
+      } catch {
+        // ignore in static-only mode
+      }
+    },
+    [isAdminFirebase, getIdToken]
+  );
 
   const syncServerWorkspace = useCallback(
-    async (currentListings: PropertyListing[], firestoreManagers: SocietyManager[] | null) => {
+    async (
+      currentListings: PropertyListing[],
+      firestoreManagers: SocietyManager[] | null,
+      firestoreLeads: BuyerLead[]
+    ) => {
       if (!isAdminFirebase) return;
       const token = await getIdToken();
       if (!token) return;
@@ -200,7 +295,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         await fetch('/api/admin/marketplace/seed-snapshot', {
           method: 'POST',
           headers,
-          body: JSON.stringify({societies, listings: currentListings}),
+          body: JSON.stringify({societies, listings: currentListings, leads: firestoreLeads}),
         });
 
         if (firestoreManagers && firestoreManagers.length > 0) {
@@ -236,17 +331,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           setPendingSyncListings(
             Array.isArray(pendingData.listings) ? (pendingData.listings as PropertyListing[]) : []
           );
+          setPendingSyncLeads(
+            Array.isArray(pendingData.leads) ? (pendingData.leads as BuyerLead[]) : []
+          );
           setPendingDeletedIds(
             Array.isArray(pendingData.deletedListingIds)
               ? (pendingData.deletedListingIds as string[])
               : []
           );
         }
+
+        await fetchPerformanceReport(perfYear, perfMonth);
       } catch {
         // Ignore in static-only environments
       }
     },
-    [isAdminFirebase, getIdToken, societies]
+    [isAdminFirebase, getIdToken, societies, fetchPerformanceReport, perfYear, perfMonth]
   );
 
   const loadAdminData = useCallback(async () => {
@@ -266,9 +366,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         if (dbManagers.length > 0) {
           setManagers(dbManagers);
         }
-        await syncServerWorkspace(allListings, dbManagers);
+        await syncServerWorkspace(allListings, dbManagers, allLeads);
       } else {
-        await syncServerWorkspace([], null);
+        await syncServerWorkspace([], null, []);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load Admin Hub data.');
@@ -280,6 +380,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   useEffect(() => {
     void loadAdminData();
   }, [loadAdminData]);
+
+  useEffect(() => {
+    if (isAdminFirebase && activeTab === 'performance') {
+      void fetchPerformanceReport(perfYear, perfMonth);
+    }
+  }, [isAdminFirebase, activeTab, perfYear, perfMonth, fetchPerformanceReport]);
 
   const counts = useMemo(() => {
     const pending = listings.filter((l) => l.status === 'PENDING').length;
@@ -296,7 +402,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [listings, leads, societies, managers]);
 
   const pendingSyncCount =
-    pendingSyncSocieties.length + pendingSyncListings.length + pendingDeletedIds.length;
+    pendingSyncSocieties.length +
+    pendingSyncListings.length +
+    pendingSyncLeads.length +
+    pendingDeletedIds.length;
 
   const handleSyncPendingToFirestore = async () => {
     if (!isAdminFirebase) return;
@@ -315,6 +424,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         const exists = listings.some((item) => item.id === lst.id);
         await adminSaveListing(lst, !exists);
       }
+      for (const ld of pendingSyncLeads) {
+        await adminUpsertSyncedLead(ld).catch(() => {});
+      }
       for (const delId of pendingDeletedIds) {
         await adminDeleteListing(delId).catch(() => {});
       }
@@ -327,12 +439,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         body: JSON.stringify({
           societyIds: pendingSyncSocieties.map((s) => s.id),
           listingIds: pendingSyncListings.map((l) => l.id),
+          leadIds: pendingSyncLeads.map((ld) => ld.id),
         }),
       });
       setPendingSyncSocieties([]);
       setPendingSyncListings([]);
+      setPendingSyncLeads([]);
       setPendingDeletedIds([]);
-      setBannerMsg('All society manager updates have been synced to Cloud Firestore.');
+      setBannerMsg('All society manager updates (societies, listings & closed leads) have been synced to Cloud Firestore.');
       await Promise.all([loadAdminData(), onRefreshPublic()]);
     } catch (err) {
       setErrorMsg(formatAppError(err, 'Failed to sync manager updates to Firestore.'));
@@ -549,8 +663,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleUpdateLead = async (lead: BuyerLead, nextStatus: LeadStatus) => {
     const notes = leadNotesDraft[lead.id] ?? lead.adminNotes;
+    const rawVal = leadValueDraft[lead.id];
+    const parsedVal =
+      rawVal !== undefined && rawVal.trim() !== ''
+        ? Number(rawVal)
+        : lead.closedDealValuePkr ?? lead.pricePkr;
+    const closedAt = nextStatus === 'CLOSED' ? (typeof lead.closedAt === 'string' && lead.closedAt ? lead.closedAt : new Date().toISOString()) : undefined;
     try {
-      await adminUpdateLeadStatus(lead.id, nextStatus, notes);
+      await adminUpdateLeadStatus(lead.id, nextStatus, notes, {
+        ...(parsedVal !== undefined && Number.isFinite(parsedVal) && parsedVal >= 0
+          ? {closedDealValuePkr: parsedVal}
+          : {}),
+        ...(lead.handledByManagerId ? {handledByManagerId: lead.handledByManagerId} : {}),
+        ...(lead.handledByManagerName ? {handledByManagerName: lead.handledByManagerName} : {}),
+        closedAt,
+      });
+      const token = await getIdToken();
+      if (token) {
+        await fetch('/api/admin/leads/upsert', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            ...lead,
+            status: nextStatus,
+            adminNotes: notes,
+            closedDealValuePkr: parsedVal ?? 0,
+            closedAt,
+          }),
+        }).catch(() => {});
+      }
       setBannerMsg(`Lead ${lead.id} updated to ${nextStatus}.`);
       await loadAdminData();
     } catch (err) {
@@ -591,9 +735,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [listings, invSearch, invStatus, invSociety, invCategory]);
 
   const filteredLeads = useMemo(() => {
-    if (leadStageFilter === 'ALL') return leads;
-    return leads.filter((l) => l.status === leadStageFilter);
-  }, [leads, leadStageFilter]);
+    return leads.filter((l) => {
+      if (leadStageFilter !== 'ALL' && l.status !== leadStageFilter) return false;
+      if (leadSocietyFilter !== 'ALL' && l.societyId !== leadSocietyFilter) return false;
+      return true;
+    });
+  }, [leads, leadStageFilter, leadSocietyFilter]);
 
   return (
     <div className="min-h-screen bg-[#F5F7F4]">
@@ -648,6 +795,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {id: 'inventory', label: `Inventory (${listings.length})`, icon: Building2},
               {id: 'societies', label: `Societies (${societies.length})`, icon: ShieldCheck},
               {id: 'managers', label: `Managers (${managers.length})`, icon: UserCog},
+              {id: 'performance', label: 'Manager Performance', icon: BarChart3},
               {id: 'leads', label: `Escrow Leads (${leads.length})`, icon: Users},
             ] as const
           ).map((t) => {
@@ -697,7 +845,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="flex items-start gap-2.5 text-xs text-[#1F3B08]">
               <RefreshCw className="w-4 h-4 shrink-0 mt-0.5 text-[#1F3B08]" />
               <div>
-                <strong>{pendingSyncCount} Live Manager Update(s) Pending Permanent Sync:</strong> Society managers applied updates to live workspace ({pendingSyncSocieties.length} societies, {pendingSyncListings.length} listings, {pendingDeletedIds.length} removals).
+                <strong>{pendingSyncCount} Live Manager Update(s) Pending Permanent Sync:</strong> Society managers applied updates to live workspace ({pendingSyncSocieties.length} societies, {pendingSyncListings.length} listings, {pendingSyncLeads.length} leads, {pendingDeletedIds.length} removals).
               </div>
             </div>
             <button
@@ -738,7 +886,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {label: 'Approved Live', val: counts.approved, tab: 'inventory' as AdminTab},
                 {label: 'Disapproved Posts', val: counts.disapproved, tab: 'audits' as AdminTab},
                 {label: 'Escrow Buyer Leads', val: counts.leads, tab: 'leads' as AdminTab},
-                {label: 'Housing Societies', val: counts.societies, tab: 'societies' as AdminTab},
+                {label: 'Deals Closed', val: perfTotals?.closedDeals ?? leads.filter((l) => l.status === 'CLOSED').length, tab: 'performance' as AdminTab},
                 {label: 'Society Managers', val: counts.managers, tab: 'managers' as AdminTab},
               ].map((kpi) => (
                 <button
@@ -1397,6 +1545,356 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
+        {/* 4C. MANAGER PERFORMANCE ANALYTICS (MONTHLY / YEARLY / ALL-TIME) */}
+        {activeTab === 'performance' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
+                    <TrendingUp className="w-5 h-5 text-[#6BB11E]" />
+                    Manager Performance &amp; User Interest Report
+                  </h2>
+                  <p className="text-xs text-[#5A6558]">
+                    Track every manager&apos;s leads received, buyer interest clicks, closed deals, conversion rate, and monthly or yearly sales volume.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center p-1 bg-[#F5F7F4] rounded-xl border border-[#1F3B08]/12 text-xs font-bold">
+                    {(
+                      [
+                        {id: 'monthly', label: 'Monthly'},
+                        {id: 'yearly', label: 'Yearly'},
+                        {id: 'all', label: 'All Time'},
+                      ] as const
+                    ).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setPerfPeriod(p.id)}
+                        className={`px-3 py-1 rounded-lg transition-colors cursor-pointer ${
+                          perfPeriod === p.id
+                            ? 'bg-[#1F3B08] text-white'
+                            : 'text-[#5A6558] hover:text-[#111111]'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {perfPeriod !== 'all' && (
+                    <select
+                      value={perfYear}
+                      onChange={(e) => setPerfYear(Number(e.target.value))}
+                      className="px-3 py-1.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs font-bold text-[#111111]"
+                    >
+                      {perfYears.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {perfPeriod === 'monthly' && (
+                    <select
+                      value={perfMonth}
+                      onChange={(e) => setPerfMonth(Number(e.target.value))}
+                      className="px-3 py-1.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs font-bold text-[#111111]"
+                    >
+                      {MONTH_NAMES.map((name, idx) => (
+                        <option key={name} value={idx + 1}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <select
+                    value={perfManagerFilter}
+                    onChange={(e) => setPerfManagerFilter(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs font-bold text-[#1F3B08]"
+                  >
+                    <option value="ALL">All Managers ({perfManagers.length})</option>
+                    {perfManagers.map((pm) => (
+                      <option key={pm.managerId} value={pm.managerId}>
+                        {pm.managerName} ({pm.societyName})
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => void fetchPerformanceReport(perfYear, perfMonth)}
+                    className="p-2 rounded-xl bg-[#F5F7F4] hover:bg-[#EAF4DC] border border-[#1F3B08]/15 text-[#1F3B08] cursor-pointer"
+                    title="Refresh report"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {(() => {
+                const selectedMgr =
+                  perfManagerFilter !== 'ALL'
+                    ? perfManagers.find((m) => m.managerId === perfManagerFilter) || null
+                    : null;
+                const seriesToPlot = selectedMgr ? selectedMgr.monthlySeries : perfSeries;
+
+                const kpiClicks = selectedMgr
+                  ? perfPeriod === 'monthly'
+                    ? selectedMgr.monthlyClicks
+                    : perfPeriod === 'yearly'
+                    ? selectedMgr.yearlyClicks
+                    : selectedMgr.totalClicks
+                  : perfPeriod === 'monthly'
+                  ? perfTotals?.monthlyClicks ?? 0
+                  : perfPeriod === 'yearly'
+                  ? perfTotals?.yearlyClicks ?? 0
+                  : perfTotals?.totalClicks ?? 0;
+
+                const kpiLeads = selectedMgr
+                  ? perfPeriod === 'monthly'
+                    ? selectedMgr.monthlyLeads
+                    : perfPeriod === 'yearly'
+                    ? selectedMgr.yearlyLeads
+                    : selectedMgr.totalLeads
+                  : perfPeriod === 'monthly'
+                  ? perfTotals?.monthlyLeads ?? 0
+                  : perfPeriod === 'yearly'
+                  ? perfTotals?.yearlyLeads ?? 0
+                  : perfTotals?.totalLeads ?? leads.length;
+
+                const kpiClosed = selectedMgr
+                  ? perfPeriod === 'monthly'
+                    ? selectedMgr.monthlyClosedDeals
+                    : perfPeriod === 'yearly'
+                    ? selectedMgr.yearlyClosedDeals
+                    : selectedMgr.closedDeals
+                  : perfPeriod === 'monthly'
+                  ? perfTotals?.monthlyClosedDeals ?? 0
+                  : perfPeriod === 'yearly'
+                  ? perfTotals?.yearlyClosedDeals ?? 0
+                  : perfTotals?.closedDeals ?? leads.filter((l) => l.status === 'CLOSED').length;
+
+                const kpiClosedValue = selectedMgr
+                  ? perfPeriod === 'monthly'
+                    ? selectedMgr.monthlyClosedValuePkr
+                    : perfPeriod === 'yearly'
+                    ? selectedMgr.yearlyClosedValuePkr
+                    : selectedMgr.closedValuePkr
+                  : perfPeriod === 'monthly'
+                  ? seriesToPlot[perfMonth - 1]?.closedValuePkr ?? 0
+                  : perfPeriod === 'yearly'
+                  ? seriesToPlot.reduce((s, b) => s + b.closedValuePkr, 0)
+                  : perfTotals?.closedValuePkr ?? 0;
+
+                const kpiRate = kpiLeads > 0 ? Math.round((kpiClosed / kpiLeads) * 100) : 0;
+
+                return (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                      {[
+                        {label: 'Interested Clicks', val: String(kpiClicks)},
+                        {label: 'Leads Received', val: String(kpiLeads)},
+                        {label: 'Deals Closed', val: String(kpiClosed)},
+                        {label: 'Closed Volume', val: kpiClosedValue > 0 ? formatCompactPkr(kpiClosedValue) : '—'},
+                        {label: 'Close Rate', val: `${kpiRate}%`},
+                      ].map((kpi) => (
+                        <div key={kpi.label} className="rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 p-3.5">
+                          <div className="text-[11px] font-medium text-[#5A6558]">{kpi.label}</div>
+                          <div className="mt-1 text-xl font-extrabold text-[#1F3B08] tabular-nums">
+                            {kpi.val}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* 12-Month Breakdown Chart */}
+                    <div className="rounded-xl border border-[#1F3B08]/12 p-4 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-xs font-bold text-[#111111]">
+                          {selectedMgr
+                            ? `${selectedMgr.managerName} (${selectedMgr.societyName}) — ${perfYear} Month-by-Month`
+                            : `All Societies Combined — ${perfYear} Month-by-Month`}
+                        </h3>
+                        <span className="text-[11px] text-[#5A6558]">
+                          Dark Green = month with closed deal · Lime = leads / clicks
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-6 sm:grid-cols-12 gap-2 items-end h-36 pt-2">
+                        {seriesToPlot.map((b) => {
+                          const maxTotal = Math.max(
+                            1,
+                            ...seriesToPlot.map((x) => x.leads + x.interestClicks)
+                          );
+                          const total = b.leads + b.interestClicks;
+                          const pct = total > 0 ? Math.max(10, Math.round((total / maxTotal) * 100)) : 5;
+                          const isCurrentMonth =
+                            perfPeriod === 'monthly' && b.key === `${perfYear}-${String(perfMonth).padStart(2, '0')}`;
+                          return (
+                            <div
+                              key={b.key}
+                              className={`flex flex-col items-center gap-1 h-full justify-end rounded-lg px-0.5 py-1 ${
+                                isCurrentMonth ? 'bg-[#EAF4DC]' : ''
+                              }`}
+                            >
+                              <span className="text-[9px] font-mono font-bold text-[#1F3B08]">
+                                {total > 0 ? `${b.leads}/${b.closedDeals}` : ''}
+                              </span>
+                              <div
+                                title={`${b.label}: ${b.interestClicks} clicks, ${b.leads} leads, ${b.closedDeals} closed (${formatCompactPkr(b.closedValuePkr)})`}
+                                className={`w-full rounded-t ${
+                                  b.closedDeals > 0
+                                    ? 'bg-[#1F3B08]'
+                                    : total > 0
+                                    ? 'bg-[#6BB11E]'
+                                    : 'bg-[#E5ECE2]'
+                                }`}
+                                style={{height: `${pct}%`}}
+                              />
+                              <span className="text-[9px] font-semibold text-[#5A6558]">
+                                {b.label.split(' ')[0]}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Manager Performance Leaderboard Table */}
+            <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#111111]">
+                  Manager Performance Table (
+                  {perfPeriod === 'monthly'
+                    ? `${MONTH_NAMES[perfMonth - 1]} ${perfYear}`
+                    : perfPeriod === 'yearly'
+                    ? `Full Year ${perfYear}`
+                    : 'All Time'}
+                  )
+                </h3>
+                <span className="text-[11px] text-[#5A6558]">
+                  Click any manager to drill into their 12-month chart
+                </span>
+              </div>
+
+              {perfManagers.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[#5A6558]">
+                  No managers registered yet. Add managers under the <strong>Managers</strong> tab.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[#1F3B08]/12 text-[#5A6558]">
+                        <th className="py-2.5 pr-3 font-semibold">Manager</th>
+                        <th className="py-2.5 pr-3 font-semibold">Assigned Society</th>
+                        <th className="py-2.5 pr-3 font-semibold text-center">Clicks</th>
+                        <th className="py-2.5 pr-3 font-semibold text-center">Leads</th>
+                        <th className="py-2.5 pr-3 font-semibold text-center">Closed Deals</th>
+                        <th className="py-2.5 pr-3 font-semibold text-center">Close Rate</th>
+                        <th className="py-2.5 pl-3 font-semibold text-right">Closed Value</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1F3B08]/8">
+                      {perfManagers.map((pm) => {
+                        const clicks =
+                          perfPeriod === 'monthly'
+                            ? pm.monthlyClicks
+                            : perfPeriod === 'yearly'
+                            ? pm.yearlyClicks
+                            : pm.totalClicks;
+                        const ld =
+                          perfPeriod === 'monthly'
+                            ? pm.monthlyLeads
+                            : perfPeriod === 'yearly'
+                            ? pm.yearlyLeads
+                            : pm.totalLeads;
+                        const closed =
+                          perfPeriod === 'monthly'
+                            ? pm.monthlyClosedDeals
+                            : perfPeriod === 'yearly'
+                            ? pm.yearlyClosedDeals
+                            : pm.closedDeals;
+                        const val =
+                          perfPeriod === 'monthly'
+                            ? pm.monthlyClosedValuePkr
+                            : perfPeriod === 'yearly'
+                            ? pm.yearlyClosedValuePkr
+                            : pm.closedValuePkr;
+                        const rate = ld > 0 ? Math.round((closed / ld) * 100) : 0;
+                        const selected = perfManagerFilter === pm.managerId;
+                        return (
+                          <tr
+                            key={pm.managerId}
+                            onClick={() =>
+                              setPerfManagerFilter(selected ? 'ALL' : pm.managerId)
+                            }
+                            className={`cursor-pointer transition-colors ${
+                              selected ? 'bg-[#EAF4DC]' : 'hover:bg-[#F5F7F4]'
+                            }`}
+                          >
+                            <td className="py-3 pr-3">
+                              <div className="flex items-center gap-2.5">
+                                <ManagerAvatar
+                                  name={pm.managerName}
+                                  photoUrl={pm.managerPhotoUrl}
+                                  size="sm"
+                                />
+                                <div>
+                                  <div className="font-bold text-[#111111]">{pm.managerName}</div>
+                                  <div className="text-[10px] font-mono text-[#5A6558]">
+                                    {pm.managerEmail}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 pr-3">
+                              <span className="inline-flex items-center gap-1.5 font-semibold text-[#1F3B08]">
+                                <SocietyLogo
+                                  societyId={pm.societyId}
+                                  societyName={pm.societyName}
+                                  societies={societies}
+                                  size="xs"
+                                />
+                                <span>{pm.societyName}</span>
+                              </span>
+                            </td>
+                            <td className="py-3 pr-3 text-center font-mono font-bold text-[#5A6558]">
+                              {clicks}
+                            </td>
+                            <td className="py-3 pr-3 text-center font-mono font-bold text-[#111111]">
+                              {ld}
+                            </td>
+                            <td className="py-3 pr-3 text-center">
+                              <span className="px-2 py-0.5 rounded bg-[#6BB11E]/20 text-[#1F3B08] font-mono font-extrabold">
+                                {closed}
+                              </span>
+                            </td>
+                            <td className="py-3 pr-3 text-center font-mono font-bold text-[#1F3B08]">
+                              {rate}%
+                            </td>
+                            <td className="py-3 pl-3 text-right font-mono font-bold text-[#1F3B08] tabular-nums">
+                              {val > 0 ? formatCompactPkr(val) : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* 5. ESCROW BUYER LEADS CRM */}
         {activeTab === 'leads' && (
           <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 space-y-4">
@@ -1406,26 +1904,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Agency Escrow Buyer Leads CRM
                 </h2>
                 <p className="text-xs text-[#5A6558]">
-                  Coordinate buyer viewings and seller transfers through GREEN Properties Escrow.
+                  Total Interested Clicks: <strong>{perfTotals?.totalClicks ?? 0}</strong> · Submitted Leads: <strong>{leads.length}</strong> · Coordinate viewings and closed deals across all housing societies.
                 </p>
               </div>
-              <select
-                value={leadStageFilter}
-                onChange={(e) => setLeadStageFilter(e.target.value as 'ALL' | LeadStatus)}
-                className="px-3 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs font-semibold"
-              >
-                <option value="ALL">All Stages ({leads.length})</option>
-                {LEAD_STAGES.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={leadSocietyFilter}
+                  onChange={(e) => setLeadSocietyFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs font-semibold"
+                >
+                  <option value="ALL">All Societies</option>
+                  {societies.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({bySocietyClicks[s.id] ?? 0} clicks)
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={leadStageFilter}
+                  onChange={(e) => setLeadStageFilter(e.target.value as 'ALL' | LeadStatus)}
+                  className="px-3 py-2 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/15 text-xs font-semibold"
+                >
+                  <option value="ALL">All Stages ({leads.length})</option>
+                  {LEAD_STAGES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             {filteredLeads.length === 0 ? (
               <div className="py-10 text-center text-sm text-[#5A6558]">
-                No buyer interest leads in this stage yet.
+                No buyer interest leads in this filter yet.
               </div>
             ) : (
               <div className="space-y-3">
@@ -1458,6 +1970,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               </>
                             )}
                           </div>
+                          {(lead.handledByManagerName || Boolean(lead.closedAt)) && (
+                            <div className="text-[11px] text-[#1F3B08] font-medium mt-0.5">
+                              {lead.handledByManagerName ? `Manager: ${lead.handledByManagerName}` : ''}
+                              {lead.closedAt
+                                ? ` · Closed ${new Date(String(lead.closedAt)).toLocaleDateString()}`
+                                : ''}
+                            </div>
+                          )}
                         </div>
 
                         <select
@@ -1479,6 +1999,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                       <div className="flex flex-col sm:flex-row gap-2">
                         <input
+                          type="number"
+                          min={0}
+                          value={
+                            leadValueDraft[lead.id] ??
+                            (lead.closedDealValuePkr
+                              ? String(lead.closedDealValuePkr)
+                              : lead.pricePkr
+                              ? String(lead.pricePkr)
+                              : '')
+                          }
+                          onChange={(e) =>
+                            setLeadValueDraft((prev) => ({...prev, [lead.id]: e.target.value}))
+                          }
+                          placeholder="Deal Value (PKR)"
+                          className="sm:w-44 px-3 py-2 rounded-lg bg-white border border-[#1F3B08]/15 text-xs font-mono"
+                        />
+                        <input
                           type="text"
                           value={leadNotesDraft[lead.id] ?? lead.adminNotes}
                           onChange={(e) =>
@@ -1490,7 +2027,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleUpdateLead(lead, lead.status)}
-                          className="px-4 py-2 rounded-lg bg-[#1F3B08] text-white text-xs font-semibold hover:bg-[#0F3A1A]"
+                          className="px-4 py-2 rounded-lg bg-[#1F3B08] text-white text-xs font-semibold hover:bg-[#0F3A1A] cursor-pointer"
                         >
                           Save Notes
                         </button>

@@ -338,14 +338,17 @@ export async function adminDeleteListing(listingId: string): Promise<void> {
 }
 
 export async function submitBuyerLead(
-  lead: Omit<BuyerLead, 'status' | 'adminNotes' | 'createdAt' | 'updatedAt'>
+  lead: Omit<BuyerLead, 'status' | 'adminNotes' | 'closedDealValuePkr' | 'handledByManagerId' | 'handledByManagerName' | 'closedAt' | 'createdAt' | 'updatedAt'>
 ): Promise<void> {
   const path = `leads/${lead.id}`;
   try {
-    await setDoc(doc(db, 'leads', lead.id), {
-      ...lead,
+    const payload: Record<string, unknown> = {
+      id: lead.id,
+      listingId: lead.listingId,
       listingSummary: clampStr(lead.listingSummary, 200),
+      societyId: lead.societyId,
       societyName: clampStr(lead.societyName, VALIDATION_LIMITS.societyNameMaxLength),
+      buyerId: lead.buyerId,
       buyerName: clampStr(lead.buyerName, VALIDATION_LIMITS.displayNameMaxLength),
       buyerPhone: clampStr(lead.buyerPhone, VALIDATION_LIMITS.phoneMaxLength),
       message: clampStr(lead.message, VALIDATION_LIMITS.leadMessageMaxLength),
@@ -353,7 +356,11 @@ export async function submitBuyerLead(
       adminNotes: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (typeof lead.pricePkr === 'number' && Number.isFinite(lead.pricePkr) && lead.pricePkr >= 0) {
+      payload.pricePkr = lead.pricePkr;
+    }
+    await setDoc(doc(db, 'leads', lead.id), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -362,15 +369,72 @@ export async function submitBuyerLead(
 export async function adminUpdateLeadStatus(
   leadId: string,
   status: LeadStatus,
-  adminNotes: string
+  adminNotes: string,
+  extra?: {
+    closedDealValuePkr?: number;
+    handledByManagerId?: string;
+    handledByManagerName?: string;
+    closedAt?: string | null;
+  }
 ): Promise<void> {
   const path = `leads/${leadId}`;
   try {
-    await updateDoc(doc(db, 'leads', leadId), {
+    const payload: Record<string, unknown> = {
       status,
       adminNotes: clampStr(adminNotes, VALIDATION_LIMITS.adminNotesMaxLength),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (
+      extra &&
+      typeof extra.closedDealValuePkr === 'number' &&
+      Number.isFinite(extra.closedDealValuePkr) &&
+      extra.closedDealValuePkr >= 0
+    ) {
+      payload.closedDealValuePkr = extra.closedDealValuePkr;
+    }
+    if (extra?.handledByManagerId) {
+      payload.handledByManagerId = clampStr(extra.handledByManagerId, 128);
+    }
+    if (extra?.handledByManagerName) {
+      payload.handledByManagerName = clampStr(extra.handledByManagerName, 100);
+    }
+    if (status === 'CLOSED') {
+      payload.closedAt =
+        extra?.closedAt && typeof extra.closedAt === 'string'
+          ? extra.closedAt.slice(0, 40)
+          : new Date().toISOString();
+    }
+    await updateDoc(doc(db, 'leads', leadId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminUpsertSyncedLead(lead: BuyerLead): Promise<void> {
+  const path = `leads/${lead.id}`;
+  const ref = doc(db, 'leads', lead.id);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      const payload: Record<string, unknown> = {
+        status: lead.status,
+        adminNotes: clampStr(lead.adminNotes || '', VALIDATION_LIMITS.adminNotesMaxLength),
+        updatedAt: serverTimestamp(),
+      };
+      if (typeof lead.closedDealValuePkr === 'number' && Number.isFinite(lead.closedDealValuePkr)) {
+        payload.closedDealValuePkr = Math.max(0, lead.closedDealValuePkr);
+      }
+      if (lead.handledByManagerId) {
+        payload.handledByManagerId = clampStr(lead.handledByManagerId, 128);
+      }
+      if (lead.handledByManagerName) {
+        payload.handledByManagerName = clampStr(lead.handledByManagerName, 100);
+      }
+      if (typeof lead.closedAt === 'string' && lead.closedAt) {
+        payload.closedAt = lead.closedAt.slice(0, 40);
+      }
+      await updateDoc(ref, payload);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }

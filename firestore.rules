@@ -172,6 +172,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'id', 'listingId', 'listingSummary', 'societyId', 'societyName',
         'buyerId', 'buyerName', 'buyerPhone', 'message', 'status', 'adminNotes',
+        'pricePkr', 'closedDealValuePkr', 'handledByManagerId', 'handledByManagerName', 'closedAt',
         'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -185,6 +186,11 @@ service cloud.firestore {
       data.message is string && data.message.size() <= 600 &&
       data.status in ['NEW', 'CONTACTED', 'VIEWING_SCHEDULED', 'DEAL_IN_PROGRESS', 'CLOSED'] &&
       data.adminNotes is string && data.adminNotes.size() <= 1000 &&
+      (!('pricePkr' in data) || (data.pricePkr is number && data.pricePkr >= 0)) &&
+      (!('closedDealValuePkr' in data) || (data.closedDealValuePkr is number && data.closedDealValuePkr >= 0)) &&
+      (!('handledByManagerId' in data) || (data.handledByManagerId is string && data.handledByManagerId.size() <= 128)) &&
+      (!('handledByManagerName' in data) || (data.handledByManagerName is string && data.handledByManagerName.size() <= 100)) &&
+      (!('closedAt' in data) || data.closedAt is timestamp || (data.closedAt is string && data.closedAt.size() <= 40)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -352,6 +358,10 @@ service cloud.firestore {
         incoming().buyerId == request.auth.uid &&
         incoming().status == 'NEW' &&
         incoming().adminNotes == '' &&
+        !('closedDealValuePkr' in incoming()) &&
+        !('handledByManagerId' in incoming()) &&
+        !('handledByManagerName' in incoming()) &&
+        !('closedAt' in incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/listings/$(incoming().listingId));

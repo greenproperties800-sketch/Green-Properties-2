@@ -414,6 +414,24 @@
           "type": "string",
           "maxLength": 1000
         },
+        "pricePkr": {
+          "type": "number"
+        },
+        "closedDealValuePkr": {
+          "type": "number"
+        },
+        "handledByManagerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "handledByManagerName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "closedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

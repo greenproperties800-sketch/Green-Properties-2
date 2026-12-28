@@ -166,8 +166,81 @@ export interface BuyerLead {
   message: string;
   status: LeadStatus;
   adminNotes: string;
+  pricePkr?: number;
+  closedDealValuePkr?: number;
+  handledByManagerId?: string;
+  handledByManagerName?: string;
+  closedAt?: unknown;
+  managerRead?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface InterestClickEvent {
+  id: string;
+  societyId: string;
+  societyName: string;
+  listingId: string;
+  listingSummary: string;
+  userName?: string;
+  createdAt: string;
+  isReadByManager?: boolean;
+}
+
+export interface MonthlyPerformanceBucket {
+  key: string; // e.g. '2026-12'
+  label: string; // e.g. 'Dec 2026'
+  leads: number;
+  interestClicks: number;
+  closedDeals: number;
+  closedValuePkr: number;
+}
+
+export interface ManagerPerformanceSummary {
+  managerId: string;
+  managerName: string;
+  managerEmail: string;
+  managerPhotoUrl: string;
+  societyId: string;
+  societyName: string;
+  isActive: boolean;
+  totalClicks: number;
+  totalLeads: number;
+  newLeads: number;
+  inProgressLeads: number;
+  closedDeals: number;
+  closedValuePkr: number;
+  conversionRate: number;
+  monthlyLeads: number;
+  monthlyClicks: number;
+  monthlyClosedDeals: number;
+  monthlyClosedValuePkr: number;
+  yearlyLeads: number;
+  yearlyClicks: number;
+  yearlyClosedDeals: number;
+  yearlyClosedValuePkr: number;
+  monthlySeries: MonthlyPerformanceBucket[];
+}
+
+export interface SocietyInterestSummary {
+  totalClicks: number;
+  unreadClicks: number;
+  totalLeads: number;
+  newLeads: number;
+  contactedLeads: number;
+  viewingScheduledLeads: number;
+  inProgressLeads: number;
+  closedDeals: number;
+  closedValuePkr: number;
+  conversionRate: number;
+  monthlyClicks: number;
+  monthlyLeads: number;
+  monthlyClosedDeals: number;
+  yearlyClicks: number;
+  yearlyLeads: number;
+  yearlyClosedDeals: number;
+  monthlySeries: MonthlyPerformanceBucket[];
+  byListingClicks: Record<string, number>;
 }
 
 /**

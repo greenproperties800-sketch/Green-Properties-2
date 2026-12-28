@@ -131,15 +131,241 @@ interface AuthenticatedRequest extends Request {
   manager?: ManagerRegistryRecord;
 }
 
+interface LeadSnapshotRecord {
+  id: string;
+  listingId: string;
+  listingSummary: string;
+  societyId: string;
+  societyName: string;
+  buyerId: string;
+  buyerName: string;
+  buyerPhone: string;
+  message: string;
+  status: 'NEW' | 'CONTACTED' | 'VIEWING_SCHEDULED' | 'DEAL_IN_PROGRESS' | 'CLOSED';
+  adminNotes: string;
+  pricePkr: number;
+  closedDealValuePkr: number;
+  handledByManagerId: string;
+  handledByManagerName: string;
+  closedAt: string;
+  managerRead: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface InterestClickRecord {
+  id: string;
+  societyId: string;
+  societyName: string;
+  listingId: string;
+  listingSummary: string;
+  userName: string;
+  createdAt: string;
+  isReadByManager: boolean;
+}
+
+const VALID_LEAD_STATUSES = new Set([
+  'NEW',
+  'CONTACTED',
+  'VIEWING_SCHEDULED',
+  'DEAL_IN_PROGRESS',
+  'CLOSED',
+]);
+
 // --- Authoritative Server State ---
 const managerRegistry = new Map<string, ManagerRegistryRecord>();
 const managerEmailIndex = new Map<string, string>();
 
 const societyStore = new Map<string, SocietySnapshotRecord>();
 const listingStore = new Map<string, ListingSnapshotRecord>();
+const leadStore = new Map<string, LeadSnapshotRecord>();
+const interestClickStore: InterestClickRecord[] = [];
+const clickRateLimits = new Map<string, {count: number; resetAt: number}>();
 const deletedListingIds = new Set<string>();
 const pendingMasterSyncSocieties = new Set<string>();
 const pendingMasterSyncListings = new Set<string>();
+const pendingMasterSyncLeads = new Set<string>();
+
+function toIsoStringSafe(raw: unknown, fallback?: string): string {
+  if (typeof raw === 'string' && raw.trim()) {
+    const d = new Date(raw.trim());
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as {seconds?: unknown; _seconds?: unknown; toDate?: () => Date};
+    if (typeof obj.toDate === 'function') {
+      try {
+        const d = obj.toDate();
+        if (d instanceof Date && !Number.isNaN(d.getTime())) return d.toISOString();
+      } catch {
+        // ignore
+      }
+    }
+    const secs = Number(obj.seconds ?? obj._seconds);
+    if (Number.isFinite(secs) && secs > 0) {
+      return new Date(secs * 1000).toISOString();
+    }
+  }
+  return fallback || new Date().toISOString();
+}
+
+const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function buildMonthlySeriesForSociety(
+  societyLeads: LeadSnapshotRecord[],
+  societyClicks: InterestClickRecord[],
+  year: number
+) {
+  const buckets = MONTH_LABELS.map((mLabel, idx) => ({
+    key: `${year}-${String(idx + 1).padStart(2, '0')}`,
+    label: `${mLabel} ${year}`,
+    leads: 0,
+    interestClicks: 0,
+    closedDeals: 0,
+    closedValuePkr: 0,
+  }));
+
+  for (const lead of societyLeads) {
+    const createdDate = new Date(lead.createdAt);
+    if (!Number.isNaN(createdDate.getTime()) && createdDate.getFullYear() === year) {
+      buckets[createdDate.getMonth()].leads += 1;
+    }
+    if (lead.status === 'CLOSED') {
+      const closedDate = new Date(lead.closedAt || lead.updatedAt || lead.createdAt);
+      if (!Number.isNaN(closedDate.getTime()) && closedDate.getFullYear() === year) {
+        const b = buckets[closedDate.getMonth()];
+        b.closedDeals += 1;
+        b.closedValuePkr += Math.max(0, lead.closedDealValuePkr || lead.pricePkr || 0);
+      }
+    }
+  }
+
+  for (const click of societyClicks) {
+    const d = new Date(click.createdAt);
+    if (!Number.isNaN(d.getTime()) && d.getFullYear() === year) {
+      buckets[d.getMonth()].interestClicks += 1;
+    }
+  }
+
+  return buckets;
+}
+
+function computeSocietyInterestSummary(societyId: string, year?: number, month?: number) {
+  const now = new Date();
+  const targetYear = Number.isInteger(year) && (year as number) >= 2020 ? (year as number) : now.getFullYear();
+  const targetMonth =
+    Number.isInteger(month) && (month as number) >= 1 && (month as number) <= 12
+      ? (month as number) - 1
+      : now.getMonth();
+
+  const societyLeads = Array.from(leadStore.values()).filter((l) => l.societyId === societyId);
+  const societyClicks = interestClickStore.filter((c) => c.societyId === societyId);
+
+  const byListingClicks: Record<string, number> = {};
+  for (const c of societyClicks) {
+    byListingClicks[c.listingId] = (byListingClicks[c.listingId] || 0) + 1;
+  }
+
+  const newLeads = societyLeads.filter((l) => l.status === 'NEW').length;
+  const contactedLeads = societyLeads.filter((l) => l.status === 'CONTACTED').length;
+  const viewingScheduledLeads = societyLeads.filter((l) => l.status === 'VIEWING_SCHEDULED').length;
+  const inProgressLeads = societyLeads.filter(
+    (l) => l.status === 'CONTACTED' || l.status === 'VIEWING_SCHEDULED' || l.status === 'DEAL_IN_PROGRESS'
+  ).length;
+  const closedList = societyLeads.filter((l) => l.status === 'CLOSED');
+  const closedValuePkr = closedList.reduce(
+    (sum, l) => sum + Math.max(0, l.closedDealValuePkr || l.pricePkr || 0),
+    0
+  );
+
+  const monthlySeries = buildMonthlySeriesForSociety(societyLeads, societyClicks, targetYear);
+  const curMonthBucket = monthlySeries[targetMonth] || {
+    leads: 0,
+    interestClicks: 0,
+    closedDeals: 0,
+    closedValuePkr: 0,
+  };
+  const yearlyClicks = monthlySeries.reduce((s, b) => s + b.interestClicks, 0);
+  const yearlyLeads = monthlySeries.reduce((s, b) => s + b.leads, 0);
+  const yearlyClosedDeals = monthlySeries.reduce((s, b) => s + b.closedDeals, 0);
+  const yearlyClosedValuePkr = monthlySeries.reduce((s, b) => s + b.closedValuePkr, 0);
+
+  return {
+    totalClicks: societyClicks.length,
+    unreadClicks: societyClicks.filter((c) => !c.isReadByManager).length,
+    totalLeads: societyLeads.length,
+    newLeads,
+    contactedLeads,
+    viewingScheduledLeads,
+    inProgressLeads,
+    closedDeals: closedList.length,
+    closedValuePkr,
+    conversionRate:
+      societyLeads.length > 0 ? Math.round((closedList.length / societyLeads.length) * 100) : 0,
+    monthlyClicks: curMonthBucket.interestClicks,
+    monthlyLeads: curMonthBucket.leads,
+    monthlyClosedDeals: curMonthBucket.closedDeals,
+    monthlyClosedValuePkr: curMonthBucket.closedValuePkr,
+    yearlyClicks,
+    yearlyLeads,
+    yearlyClosedDeals,
+    yearlyClosedValuePkr,
+    monthlySeries,
+    byListingClicks,
+  };
+}
+
+function sanitizeIncomingLead(raw: Record<string, unknown>, markReadDefault = false): LeadSnapshotRecord | null {
+  const id = clampString(raw.id, 128);
+  const listingId = clampString(raw.listingId, 128);
+  const societyId = clampString(raw.societyId, 128);
+  const buyerId = clampString(raw.buyerId, 128);
+  if (!VALID_ID_RE.test(id) || !VALID_ID_RE.test(listingId) || !VALID_ID_RE.test(societyId)) {
+    return null;
+  }
+  const statusStr = clampString(raw.status, 40);
+  const status = (
+    VALID_LEAD_STATUSES.has(statusStr) ? statusStr : 'NEW'
+  ) as LeadSnapshotRecord['status'];
+  const listingRef = listingStore.get(listingId);
+  const priceFallback = listingRef?.pricePkr || 0;
+  const createdAt = toIsoStringSafe(raw.createdAt);
+  const updatedAt = toIsoStringSafe(raw.updatedAt, createdAt);
+  const closedAtRaw = raw.closedAt ? toIsoStringSafe(raw.closedAt, '') : '';
+  const pricePkr = Number.isFinite(Number(raw.pricePkr)) && Number(raw.pricePkr) >= 0
+    ? Number(raw.pricePkr)
+    : priceFallback;
+  const closedDealValuePkr =
+    Number.isFinite(Number(raw.closedDealValuePkr)) && Number(raw.closedDealValuePkr) >= 0
+      ? Number(raw.closedDealValuePkr)
+      : 0;
+
+  return {
+    id,
+    listingId,
+    listingSummary: clampString(raw.listingSummary, 200) || 'Property Inquiry',
+    societyId,
+    societyName: clampString(raw.societyName, 120) || societyStore.get(societyId)?.name || 'Housing Society',
+    buyerId: VALID_ID_RE.test(buyerId) ? buyerId : 'buyer',
+    buyerName: clampString(raw.buyerName, 100) || 'Verified Buyer',
+    buyerPhone: clampString(raw.buyerPhone, 20),
+    message: clampString(raw.message, 600),
+    status,
+    adminNotes: clampString(raw.adminNotes, 1000),
+    pricePkr,
+    closedDealValuePkr,
+    handledByManagerId: clampString(raw.handledByManagerId, 128),
+    handledByManagerName: clampString(raw.handledByManagerName, 100),
+    closedAt: status === 'CLOSED' ? closedAtRaw || updatedAt : closedAtRaw,
+    managerRead: typeof raw.managerRead === 'boolean' ? raw.managerRead : markReadDefault,
+    createdAt,
+    updatedAt,
+  };
+}
 
 function normalizeEmail(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -732,6 +958,7 @@ async function startServer() {
   app.post('/api/admin/marketplace/seed-snapshot', requireMasterAdmin, (req, res) => {
     const societies = Array.isArray(req.body?.societies) ? req.body.societies : [];
     const listings = Array.isArray(req.body?.listings) ? req.body.listings : [];
+    const leads = Array.isArray(req.body?.leads) ? req.body.leads : [];
     for (const rawSoc of societies.slice(0, 100)) {
       if (!rawSoc || typeof rawSoc !== 'object') continue;
       const clean = sanitizeIncomingSociety(rawSoc as Record<string, unknown>);
@@ -756,11 +983,27 @@ async function startServer() {
         listingStore.set(clean.id, clean);
       }
     }
+    for (const rawLead of leads.slice(0, 500)) {
+      if (!rawLead || typeof rawLead !== 'object') continue;
+      const rl = rawLead as Record<string, unknown>;
+      const leadId = clampString(rl.id, 128);
+      if (!leadId || pendingMasterSyncLeads.has(leadId)) continue;
+      const existing = leadStore.get(leadId);
+      const clean = sanitizeIncomingLead(rl, existing?.managerRead ?? (rl.status !== 'NEW'));
+      if (clean) {
+        if (existing) {
+          clean.managerRead = existing.managerRead;
+        }
+        leadStore.set(clean.id, clean);
+      }
+    }
     res.json({
       societiesCount: societyStore.size,
       listingsCount: listingStore.size,
+      leadsCount: leadStore.size,
       pendingSyncSocieties: Array.from(pendingMasterSyncSocieties),
       pendingSyncListings: Array.from(pendingMasterSyncListings),
+      pendingSyncLeads: Array.from(pendingMasterSyncLeads),
     });
   });
 
@@ -771,9 +1014,13 @@ async function startServer() {
     const listings = Array.from(pendingMasterSyncListings)
       .map((id) => listingStore.get(id))
       .filter((l): l is ListingSnapshotRecord => Boolean(l));
+    const leads = Array.from(pendingMasterSyncLeads)
+      .map((id) => leadStore.get(id))
+      .filter((ld): ld is LeadSnapshotRecord => Boolean(ld));
     res.json({
       societies,
       listings,
+      leads,
       deletedListingIds: Array.from(deletedListingIds),
     });
   });
@@ -781,13 +1028,224 @@ async function startServer() {
   app.post('/api/admin/marketplace/mark-synced', requireMasterAdmin, (req, res) => {
     const socIds = Array.isArray(req.body?.societyIds) ? req.body.societyIds : [];
     const listIds = Array.isArray(req.body?.listingIds) ? req.body.listingIds : [];
+    const leadIds = Array.isArray(req.body?.leadIds) ? req.body.leadIds : [];
     for (const id of socIds) {
       if (typeof id === 'string') pendingMasterSyncSocieties.delete(id);
     }
     for (const id of listIds) {
       if (typeof id === 'string') pendingMasterSyncListings.delete(id);
     }
+    for (const id of leadIds) {
+      if (typeof id === 'string') pendingMasterSyncLeads.delete(id);
+    }
     res.json({ok: true});
+  });
+
+  app.post('/api/admin/leads/upsert', requireMasterAdmin, (req, res) => {
+    const clean = sanitizeIncomingLead((req.body || {}) as Record<string, unknown>, true);
+    if (!clean) {
+      res.status(400).json({error: 'Invalid lead payload.'});
+      return;
+    }
+    const existing = leadStore.get(clean.id);
+    if (existing) {
+      clean.createdAt = existing.createdAt;
+      clean.managerRead = existing.managerRead;
+    }
+    leadStore.set(clean.id, clean);
+    pendingMasterSyncLeads.delete(clean.id);
+    res.json({lead: clean});
+  });
+
+  // --- Master Admin: Manager Performance & User Interest Analytics (Monthly / Yearly / All-Time) ---
+  app.get('/api/admin/performance', requireMasterAdmin, (req, res) => {
+    const now = new Date();
+    const rawYear = Number(req.query.year);
+    const rawMonth = Number(req.query.month);
+    const year = Number.isInteger(rawYear) && rawYear >= 2020 && rawYear <= 2100 ? rawYear : now.getFullYear();
+    const month = Number.isInteger(rawMonth) && rawMonth >= 1 && rawMonth <= 12 ? rawMonth : now.getMonth() + 1;
+
+    const yearSet = new Set<number>([now.getFullYear()]);
+    for (const l of leadStore.values()) {
+      const cd = new Date(l.createdAt);
+      if (!Number.isNaN(cd.getTime())) yearSet.add(cd.getFullYear());
+      if (l.closedAt) {
+        const cld = new Date(l.closedAt);
+        if (!Number.isNaN(cld.getTime())) yearSet.add(cld.getFullYear());
+      }
+    }
+    for (const c of interestClickStore) {
+      const cd = new Date(c.createdAt);
+      if (!Number.isNaN(cd.getTime())) yearSet.add(cd.getFullYear());
+    }
+
+    const managersPerf = Array.from(managerRegistry.values())
+      .map((m) => {
+        const summary = computeSocietyInterestSummary(m.societyId, year, month);
+        // Include leads attributed to this manager specifically OR unassigned leads in their dedicated society
+        const attributedLeads = Array.from(leadStore.values()).filter(
+          (l) =>
+            l.handledByManagerId === m.id ||
+            (l.societyId === m.societyId && !l.handledByManagerId)
+        );
+        const closedAttributed = attributedLeads.filter((l) => l.status === 'CLOSED');
+        const totalClosedValue = closedAttributed.reduce(
+          (sum, l) => sum + Math.max(0, l.closedDealValuePkr || l.pricePkr || 0),
+          0
+        );
+        const mgrSeries = buildMonthlySeriesForSociety(
+          attributedLeads,
+          interestClickStore.filter((c) => c.societyId === m.societyId),
+          year
+        );
+        const curMonth = mgrSeries[month - 1];
+        return {
+          managerId: m.id,
+          managerName: m.fullName,
+          managerEmail: m.email,
+          managerPhotoUrl: m.photoUrl,
+          societyId: m.societyId,
+          societyName: m.societyName,
+          isActive: m.isActive,
+          totalClicks: summary.totalClicks,
+          totalLeads: attributedLeads.length,
+          newLeads: attributedLeads.filter((l) => l.status === 'NEW').length,
+          inProgressLeads: attributedLeads.filter(
+            (l) =>
+              l.status === 'CONTACTED' ||
+              l.status === 'VIEWING_SCHEDULED' ||
+              l.status === 'DEAL_IN_PROGRESS'
+          ).length,
+          closedDeals: closedAttributed.length,
+          closedValuePkr: totalClosedValue,
+          conversionRate:
+            attributedLeads.length > 0
+              ? Math.round((closedAttributed.length / attributedLeads.length) * 100)
+              : 0,
+          monthlyLeads: curMonth.leads,
+          monthlyClicks: curMonth.interestClicks,
+          monthlyClosedDeals: curMonth.closedDeals,
+          monthlyClosedValuePkr: curMonth.closedValuePkr,
+          yearlyLeads: mgrSeries.reduce((s, b) => s + b.leads, 0),
+          yearlyClicks: mgrSeries.reduce((s, b) => s + b.interestClicks, 0),
+          yearlyClosedDeals: mgrSeries.reduce((s, b) => s + b.closedDeals, 0),
+          yearlyClosedValuePkr: mgrSeries.reduce((s, b) => s + b.closedValuePkr, 0),
+          monthlySeries: mgrSeries,
+        };
+      })
+      .sort((a, b) => b.closedDeals - a.closedDeals || b.totalLeads - a.totalLeads);
+
+    const allLeads = Array.from(leadStore.values());
+    const allClosed = allLeads.filter((l) => l.status === 'CLOSED');
+    const overallSeries = buildMonthlySeriesForSociety(allLeads, interestClickStore, year);
+    const bySocietyClicks: Record<string, number> = {};
+    for (const c of interestClickStore) {
+      bySocietyClicks[c.societyId] = (bySocietyClicks[c.societyId] || 0) + 1;
+    }
+
+    res.json({
+      year,
+      month,
+      availableYears: Array.from(yearSet).sort((a, b) => b - a),
+      totals: {
+        totalClicks: interestClickStore.length,
+        totalLeads: allLeads.length,
+        newLeads: allLeads.filter((l) => l.status === 'NEW').length,
+        closedDeals: allClosed.length,
+        closedValuePkr: allClosed.reduce(
+          (sum, l) => sum + Math.max(0, l.closedDealValuePkr || l.pricePkr || 0),
+          0
+        ),
+        conversionRate:
+          allLeads.length > 0 ? Math.round((allClosed.length / allLeads.length) * 100) : 0,
+        monthlyClicks: overallSeries[month - 1].interestClicks,
+        monthlyLeads: overallSeries[month - 1].leads,
+        monthlyClosedDeals: overallSeries[month - 1].closedDeals,
+        yearlyClicks: overallSeries.reduce((s, b) => s + b.interestClicks, 0),
+        yearlyLeads: overallSeries.reduce((s, b) => s + b.leads, 0),
+        yearlyClosedDeals: overallSeries.reduce((s, b) => s + b.closedDeals, 0),
+      },
+      overallMonthlySeries: overallSeries,
+      bySocietyClicks,
+      managers: managersPerf,
+    });
+  });
+
+  // --- Public User Interest Click Counter (No PII stored, rate-limited) ---
+  app.post('/api/interest/click', (req, res) => {
+    const ip = req.ip || 'unknown';
+    const nowMs = Date.now();
+    const rl = clickRateLimits.get(ip);
+    if (!rl || nowMs > rl.resetAt) {
+      clickRateLimits.set(ip, {count: 1, resetAt: nowMs + 60_000});
+    } else if (rl.count >= 40) {
+      res.status(429).json({error: 'Too many interest clicks. Please wait a moment.'});
+      return;
+    } else {
+      rl.count += 1;
+    }
+
+    const societyId = clampString(req.body?.societyId, 128);
+    const listingId = clampString(req.body?.listingId, 128);
+    if (!VALID_ID_RE.test(societyId) || !VALID_ID_RE.test(listingId)) {
+      res.status(400).json({error: 'Invalid society or listing ID.'});
+      return;
+    }
+
+    const event: InterestClickRecord = {
+      id: `clk-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      societyId,
+      societyName:
+        clampString(req.body?.societyName, 120) ||
+        societyStore.get(societyId)?.name ||
+        'Housing Society',
+      listingId,
+      listingSummary: clampString(req.body?.listingSummary, 200) || 'Property Listing',
+      userName: clampString(req.body?.userName, 80) || 'Marketplace Visitor',
+      createdAt: new Date().toISOString(),
+      isReadByManager: false,
+    };
+
+    interestClickStore.unshift(event);
+    if (interestClickStore.length > 5000) {
+      interestClickStore.length = 5000;
+    }
+    res.status(201).json({ok: true, eventId: event.id});
+  });
+
+  // --- Authenticated Buyer Lead Notification (Routes instantly to Dedicated Society Manager) ---
+  app.post('/api/leads/notify', async (req, res) => {
+    const googleUser = await verifyFirebaseGoogleToken(req);
+    if (!googleUser) {
+      res.status(401).json({error: 'Google Sign-In required to notify society manager.'});
+      return;
+    }
+    const clean = sanitizeIncomingLead(
+      {
+        ...(req.body || {}),
+        buyerId: googleUser.uid,
+        status: 'NEW',
+        adminNotes: '',
+        managerRead: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      false
+    );
+    if (!clean) {
+      res.status(400).json({error: 'Invalid buyer interest payload.'});
+      return;
+    }
+    // Never let buyer spoof closed deals or manager attribution
+    clean.status = 'NEW';
+    clean.adminNotes = '';
+    clean.closedDealValuePkr = 0;
+    clean.handledByManagerId = '';
+    clean.handledByManagerName = '';
+    clean.closedAt = '';
+    clean.managerRead = false;
+    leadStore.set(clean.id, clean);
+    res.status(201).json({ok: true, leadId: clean.id});
   });
 
   // --- Public Read-Only Marketplace Snapshot (Manager-Applied Live Updates) ---
@@ -830,11 +1288,133 @@ async function startServer() {
       (l) => l.societyId === manager.societyId
     );
     const analytics = computeSocietyAnalytics(manager.societyId);
+    const leads = Array.from(leadStore.values())
+      .filter((l) => l.societyId === manager.societyId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const recentInterestClicks = interestClickStore
+      .filter((c) => c.societyId === manager.societyId)
+      .slice(0, 40);
+    const interestSummary = computeSocietyInterestSummary(manager.societyId);
     res.json({
       manager: toPublicManager(manager),
       society,
       listings,
       analytics,
+      leads,
+      recentInterestClicks,
+      interestSummary,
+    });
+  });
+
+  app.get('/api/manager/leads', requireSocietyManager, (req: AuthenticatedRequest, res) => {
+    const manager = req.manager!;
+    const leads = Array.from(leadStore.values())
+      .filter((l) => l.societyId === manager.societyId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const recentInterestClicks = interestClickStore
+      .filter((c) => c.societyId === manager.societyId)
+      .slice(0, 40);
+    const rawYear = Number(req.query.year);
+    const rawMonth = Number(req.query.month);
+    const interestSummary = computeSocietyInterestSummary(
+      manager.societyId,
+      Number.isInteger(rawYear) ? rawYear : undefined,
+      Number.isInteger(rawMonth) ? rawMonth : undefined
+    );
+    res.json({leads, recentInterestClicks, interestSummary});
+  });
+
+  app.post(
+    '/api/manager/notifications/mark-read',
+    requireSocietyManager,
+    (req: AuthenticatedRequest, res) => {
+      const manager = req.manager!;
+      for (const lead of leadStore.values()) {
+        if (lead.societyId === manager.societyId && !lead.managerRead) {
+          lead.managerRead = true;
+        }
+      }
+      for (const clk of interestClickStore) {
+        if (clk.societyId === manager.societyId && !clk.isReadByManager) {
+          clk.isReadByManager = true;
+        }
+      }
+      res.json({ok: true, interestSummary: computeSocietyInterestSummary(manager.societyId)});
+    }
+  );
+
+  app.patch('/api/manager/leads/:id', requireSocietyManager, (req: AuthenticatedRequest, res) => {
+    const manager = req.manager!;
+    const leadId = clampString(req.params.id, 128);
+    if (!VALID_ID_RE.test(leadId)) {
+      res.status(400).json({error: 'Invalid lead ID.'});
+      return;
+    }
+    const existing = leadStore.get(leadId);
+    if (!existing) {
+      res.status(404).json({error: 'Lead not found.'});
+      return;
+    }
+    if (existing.societyId !== manager.societyId) {
+      res.status(403).json({
+        error: 'Forbidden: you can only manage buyer interest leads for your assigned housing society.',
+      });
+      return;
+    }
+
+    const nextStatusStr =
+      typeof req.body?.status === 'string' ? req.body.status : existing.status;
+    if (!VALID_LEAD_STATUSES.has(nextStatusStr)) {
+      res.status(400).json({error: 'Invalid lead stage.'});
+      return;
+    }
+    const nextStatus = nextStatusStr as LeadSnapshotRecord['status'];
+    existing.status = nextStatus;
+    if (typeof req.body?.adminNotes === 'string') {
+      existing.adminNotes = clampString(req.body.adminNotes, 1000);
+    }
+    if (
+      req.body?.closedDealValuePkr !== undefined &&
+      Number.isFinite(Number(req.body.closedDealValuePkr)) &&
+      Number(req.body.closedDealValuePkr) >= 0
+    ) {
+      existing.closedDealValuePkr = Number(req.body.closedDealValuePkr);
+    }
+    existing.handledByManagerId = manager.id;
+    existing.handledByManagerName = manager.fullName;
+    existing.managerRead = true;
+    existing.updatedAt = new Date().toISOString();
+    if (nextStatus === 'CLOSED' && !existing.closedAt) {
+      existing.closedAt = existing.updatedAt;
+      if (!existing.closedDealValuePkr && existing.pricePkr > 0) {
+        existing.closedDealValuePkr = existing.pricePkr;
+      }
+    }
+    leadStore.set(leadId, existing);
+    pendingMasterSyncLeads.add(leadId);
+
+    res.json({
+      lead: existing,
+      interestSummary: computeSocietyInterestSummary(manager.societyId),
+    });
+  });
+
+  // Explicitly block Managers from adding or deleting housing societies
+  app.post('/api/manager/society', requireSocietyManager, (_req, res) => {
+    res.status(403).json({
+      error: 'Forbidden: Society Managers cannot add new housing societies. Only the Master Admin can add or remove societies.',
+    });
+  });
+
+  app.delete('/api/manager/society', requireSocietyManager, (_req, res) => {
+    res.status(403).json({
+      error: 'Forbidden: Society Managers cannot remove housing societies. Only the Master Admin can add or remove societies.',
+    });
+  });
+
+  app.delete('/api/manager/society/:id', requireSocietyManager, (_req, res) => {
+    res.status(403).json({
+      error: 'Forbidden: Society Managers cannot remove housing societies. Only the Master Admin can add or remove societies.',
     });
   });
 
