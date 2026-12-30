@@ -19,7 +19,7 @@ const OFFICIAL_ADMIN_PHONE = '+923008006322';
 const SUPABASE_URL = (
   process.env.SUPABASE_URL ||
   process.env.VITE_SUPABASE_URL ||
-  'https://axqhmfyjcmmzndlrqprx.supabase.co'
+  'https://axqhmfyjcmmzndlraprx.supabase.co'
 )
   .trim()
   .replace(/\/+$/, '');

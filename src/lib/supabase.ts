@@ -2,7 +2,7 @@ import {createClient, SupabaseClient, User as SupabaseUser} from '@supabase/supa
 
 export const OFFICIAL_ADMIN_EMAIL = 'greenproperties800@gmail.com';
 export const OFFICIAL_ADMIN_RESET_PHONE = '+923008006322';
-export const DEFAULT_SUPABASE_URL = 'https://axqhmfyjcmmzndlrqprx.supabase.co';
+export const DEFAULT_SUPABASE_URL = 'https://axqhmfyjcmmzndlraprx.supabase.co';
 export const GOOGLE_OAUTH_REDIRECT_URL = 'https://greenproperties.pk';
 
 let cachedUrl = (import.meta.env.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL)
