@@ -26,7 +26,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {formatAuthError, useAuth} from '../contexts/AuthContext';
-import {OFFICIAL_ADMIN_EMAIL} from '../lib/firebase';
+import {OFFICIAL_ADMIN_EMAIL} from '../lib/supabase';
 import {
   buildGoogleMapsUrl,
   extractYouTubeVideoId,
@@ -166,7 +166,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onCloseAdmin,
   onRefreshPublic,
 }) => {
-  const {firebaseUser, isAdminFirebase, getIdToken, signInWithGoogle} = useAuth();
+  const {user, isAdmin, getIdToken, signInWithGoogle} = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [listings, setListings] = useState<PropertyListing[]>([]);
   const [sellerContacts, setSellerContacts] = useState<Record<string, ListingSellerContact>>({});
@@ -245,7 +245,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const fetchPerformanceReport = useCallback(
     async (targetYear: number, targetMonth: number) => {
-      if (!isAdminFirebase) return;
+      if (!isAdmin) return;
       const token = await getIdToken();
       if (!token) return;
       try {
@@ -275,7 +275,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         // ignore in static-only mode
       }
     },
-    [isAdminFirebase, getIdToken]
+    [isAdmin, getIdToken]
   );
 
   const syncServerWorkspace = useCallback(
@@ -284,7 +284,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       firestoreManagers: SocietyManager[] | null,
       firestoreLeads: BuyerLead[]
     ) => {
-      if (!isAdminFirebase) return;
+      if (!isAdmin) return;
       const token = await getIdToken();
       if (!token) return;
       const headers = {
@@ -346,14 +346,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         // Ignore in static-only environments
       }
     },
-    [isAdminFirebase, getIdToken, societies, fetchPerformanceReport, perfYear, perfMonth]
+    [isAdmin, getIdToken, societies, fetchPerformanceReport, perfYear, perfMonth]
   );
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
     setErrorMsg('');
     try {
-      if (isAdminFirebase) {
+      if (isAdmin) {
         const [allListings, contacts, allLeads, dbManagers] = await Promise.all([
           fetchAdminAllListings(),
           fetchAdminSellerContacts(),
@@ -375,17 +375,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [isAdminFirebase, syncServerWorkspace]);
+  }, [isAdmin, syncServerWorkspace]);
 
   useEffect(() => {
     void loadAdminData();
   }, [loadAdminData]);
 
   useEffect(() => {
-    if (isAdminFirebase && activeTab === 'performance') {
+    if (isAdmin && activeTab === 'performance') {
       void fetchPerformanceReport(perfYear, perfMonth);
     }
-  }, [isAdminFirebase, activeTab, perfYear, perfMonth, fetchPerformanceReport]);
+  }, [isAdmin, activeTab, perfYear, perfMonth, fetchPerformanceReport]);
 
   const counts = useMemo(() => {
     const pending = listings.filter((l) => l.status === 'PENDING').length;
@@ -408,7 +408,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     pendingDeletedIds.length;
 
   const handleSyncPendingToFirestore = async () => {
-    if (!isAdminFirebase) return;
+    if (!isAdmin) return;
     const token = await getIdToken();
     if (!token) {
       setErrorMsg(`Please sign in with Google (${OFFICIAL_ADMIN_EMAIL}) first.`);
@@ -492,7 +492,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         throw new Error(String(data?.error || 'Could not update manager.'));
       }
       const updated = data.manager as SocietyManager;
-      if (isAdminFirebase) {
+      if (isAdmin) {
         await adminSaveManager(updated, false).catch(() => {});
       }
       setManagers((prev) =>
@@ -533,7 +533,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         const data = await parseApiJson(res);
         throw new Error(String(data?.error || 'Failed to remove manager.'));
       }
-      if (isAdminFirebase) {
+      if (isAdmin) {
         await adminDeleteManager(deleteMgrTarget.id).catch(() => {});
       }
       setManagers((prev) => prev.filter((m) => m.id !== deleteMgrTarget.id));
@@ -553,7 +553,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return authPromise
       .then(async ({isAdminEmail, redirected}) => {
         if (redirected) {
-          setBannerMsg('Popup was blocked by your browser — redirecting to Google Sign-In...');
+          setBannerMsg('Redirecting to Supabase Google Sign-In...');
           return;
         }
         if (!isAdminEmail) {
@@ -570,11 +570,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleSeedDatabase = async () => {
-    if (!firebaseUser) return;
+    if (!user) return;
     setLoading(true);
     setErrorMsg('');
     try {
-      await seedInitialMarketplaceData(firebaseUser.uid);
+      await seedInitialMarketplaceData(user.uid);
       if (typeof window !== 'undefined') {
         window.localStorage.setItem('gp_db_initialized', '1');
       }
@@ -766,7 +766,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {societies.length === 0 && isAdminFirebase && (
+            {societies.length === 0 && isAdmin && (
               <button
                 type="button"
                 onClick={() => void handleSeedDatabase()}
@@ -821,13 +821,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-        {!isAdminFirebase && (
+        {!isAdmin && (
           <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="flex items-start gap-2.5 text-xs text-amber-900">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
               <div>
-                <strong>Google Admin Sign-In Required:</strong> Sign in with Google using{' '}
-                <span className="font-mono">{OFFICIAL_ADMIN_EMAIL}</span> to authorize live Cloud Firestore Admin reads &amp; writes.
+                <strong>Supabase Google Admin Sign-In Required:</strong> Sign in with Google using{' '}
+                <span className="font-mono">{OFFICIAL_ADMIN_EMAIL}</span> to authorize live Admin Hub actions.
               </div>
             </div>
             <button
@@ -850,7 +850,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
             <button
               type="button"
-              disabled={!isAdminFirebase || syncingPending}
+              disabled={!isAdmin || syncingPending}
               onClick={() => void handleSyncPendingToFirestore()}
               className="px-4 py-2 rounded-xl bg-[#1F3B08] text-white text-xs font-bold whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
             >
@@ -939,7 +939,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   + Add Housing Society
                 </button>
-                {isAdminFirebase && (usingSeedFallback || societies.length === 0) && (
+                {isAdmin && (usingSeedFallback || societies.length === 0) && (
                   <button
                     type="button"
                     onClick={() => void handleSeedDatabase()}
@@ -1274,7 +1274,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                {isAdminFirebase && (usingSeedFallback || societies.length === 0) && (
+                {isAdmin && (usingSeedFallback || societies.length === 0) && (
                   <button
                     type="button"
                     onClick={() => void handleSeedDatabase()}
@@ -2290,7 +2290,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </button>
             </div>
             <div className="p-5 space-y-4 text-xs text-[#111111]">
-              {!isAdminFirebase && (
+              {!isAdmin && (
                 <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
                   <div>
                     Sign in with Google ({OFFICIAL_ADMIN_EMAIL}) to authorize removing societies from Cloud Firestore.
@@ -2321,7 +2321,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={deletingSociety || !isAdminFirebase}
+                  disabled={deletingSociety || !isAdmin}
                   onClick={() => void handleConfirmDeleteSociety()}
                   className="px-4 py-2 rounded-xl bg-red-700 text-white text-xs font-bold hover:bg-red-800 disabled:opacity-50 cursor-pointer"
                 >
@@ -2385,8 +2385,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           existing={editingListing}
           existingContact={editingListing ? sellerContacts[editingListing.id] : undefined}
           initialSocietyId={preselectedSocietyId}
-          adminUid={firebaseUser?.uid || 'admin'}
-          isAdminFirebase={isAdminFirebase}
+          adminUid={user?.uid || 'admin'}
+          isAdmin={isAdmin}
           onLinkGoogle={handleLinkGoogleAdmin}
           onClose={() => {
             setCreatingListing(false);
@@ -2408,7 +2408,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <AdminSocietyEditorModal
           existing={editingSociety}
           existingIds={societies.map((s) => s.id)}
-          isAdminFirebase={isAdminFirebase}
+          isAdmin={isAdmin}
           onLinkGoogle={handleLinkGoogleAdmin}
           onClose={() => {
             setCreatingSociety(false);
@@ -2431,7 +2431,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <AdminManagerEditorModal
           societies={societies}
           existing={editingManager}
-          isAdminFirebase={isAdminFirebase}
+          isAdmin={isAdmin}
           getIdToken={getIdToken}
           onLinkGoogle={handleLinkGoogleAdmin}
           onClose={() => {
@@ -2466,12 +2466,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 const AdminManagerEditorModal: React.FC<{
   societies: HousingSociety[];
   existing: SocietyManager | null;
-  isAdminFirebase: boolean;
+  isAdmin: boolean;
   getIdToken: () => Promise<string | null>;
   onLinkGoogle: () => Promise<void>;
   onClose: () => void;
   onSaved: (manager: SocietyManager, isNew: boolean) => Promise<void>;
-}> = ({societies, existing, isAdminFirebase, getIdToken, onLinkGoogle, onClose, onSaved}) => {
+}> = ({societies, existing, isAdmin, getIdToken, onLinkGoogle, onClose, onSaved}) => {
   const [fullName, setFullName] = useState(existing?.fullName || '');
   const [email, setEmail] = useState(existing?.email || '');
   const [societyId, setSocietyId] = useState(existing?.societyId || societies[0]?.id || '');
@@ -2584,7 +2584,7 @@ const AdminManagerEditorModal: React.FC<{
         throw new Error(String(data?.error || 'Could not save society manager.'));
       }
       const saved = data.manager as SocietyManager;
-      if (isAdminFirebase) {
+      if (isAdmin) {
         await adminSaveManager(saved, !existing);
       }
       await onSaved(saved, !existing);
@@ -2616,7 +2616,7 @@ const AdminManagerEditorModal: React.FC<{
         </div>
 
         <div className="p-6 overflow-y-auto space-y-4 text-xs">
-          {!isAdminFirebase && (
+          {!isAdmin && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-wrap items-center justify-between gap-2">
               <span>Sign in with Google ({OFFICIAL_ADMIN_EMAIL}) to save managers to Cloud Firestore.</span>
               <button
@@ -2813,7 +2813,7 @@ const AdminListingEditorModal: React.FC<{
   existingContact?: ListingSellerContact;
   initialSocietyId?: string;
   adminUid: string;
-  isAdminFirebase: boolean;
+  isAdmin: boolean;
   onLinkGoogle: () => Promise<void>;
   onClose: () => void;
   onSaved: () => Promise<void>;
@@ -2823,7 +2823,7 @@ const AdminListingEditorModal: React.FC<{
   existingContact,
   initialSocietyId,
   adminUid,
-  isAdminFirebase,
+  isAdmin,
   onLinkGoogle,
   onClose,
   onSaved,
@@ -2894,7 +2894,7 @@ const AdminListingEditorModal: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdminFirebase) {
+    if (!isAdmin) {
       setErr(`Please link your Google Admin account (${OFFICIAL_ADMIN_EMAIL}) first to save to Cloud Firestore.`);
       return;
     }
@@ -2999,7 +2999,7 @@ const AdminListingEditorModal: React.FC<{
         </div>
 
         <div className="p-6 overflow-y-auto space-y-4 text-xs">
-          {!isAdminFirebase && (
+          {!isAdmin && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-wrap items-center justify-between gap-2">
               <span>Link your Google Admin session ({OFFICIAL_ADMIN_EMAIL}) to publish to Firestore.</span>
               <button
@@ -3330,11 +3330,11 @@ const AdminListingEditorModal: React.FC<{
 const AdminSocietyEditorModal: React.FC<{
   existing: HousingSociety | null;
   existingIds: string[];
-  isAdminFirebase: boolean;
+  isAdmin: boolean;
   onLinkGoogle: () => Promise<void>;
   onClose: () => void;
   onSaved: () => Promise<void>;
-}> = ({existing, existingIds, isAdminFirebase, onLinkGoogle, onClose, onSaved}) => {
+}> = ({existing, existingIds, isAdmin, onLinkGoogle, onClose, onSaved}) => {
   const [name, setName] = useState(existing?.name || '');
   const [city, setCity] = useState(existing?.city || 'Lahore');
   const [logoUrl, setLogoUrl] = useState(existing?.logoUrl || '');
@@ -3410,7 +3410,7 @@ const AdminSocietyEditorModal: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdminFirebase) {
+    if (!isAdmin) {
       setErr(`Please link your Google Admin account (${OFFICIAL_ADMIN_EMAIL}) first to save to Cloud Firestore.`);
       return;
     }
@@ -3496,7 +3496,7 @@ const AdminSocietyEditorModal: React.FC<{
         </div>
 
         <div className="p-6 overflow-y-auto space-y-4 text-xs">
-          {!isAdminFirebase && (
+          {!isAdmin && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-wrap items-center justify-between gap-2">
               <span>Link your Google Admin session ({OFFICIAL_ADMIN_EMAIL}) to save Housing Societies.</span>
               <button

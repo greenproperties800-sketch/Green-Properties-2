@@ -15,19 +15,32 @@ const __dirname = path.dirname(__filename);
 const OFFICIAL_ADMIN_EMAIL = 'greenproperties800@gmail.com';
 const OFFICIAL_ADMIN_PHONE = '+923008006322';
 
-// Load public Firebase Web API key from firebase-applet-config.json to verify Google/Firebase ID tokens
-let firebaseWebApiKey = '';
-try {
-  const cfgPath = path.join(__dirname, 'firebase-applet-config.json');
-  if (fs.existsSync(cfgPath)) {
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {apiKey?: string};
-    if (typeof parsed.apiKey === 'string') {
-      firebaseWebApiKey = parsed.apiKey.trim();
-    }
-  }
-} catch {
-  firebaseWebApiKey = '';
+// Supabase Authentication configuration (read strictly from env; never hardcode secret keys)
+const SUPABASE_URL = (
+  process.env.SUPABASE_URL ||
+  process.env.VITE_SUPABASE_URL ||
+  'https://axqhmfyjcmmzndlrqprx.supabase.co'
+)
+  .trim()
+  .replace(/\/+$/, '');
+const SUPABASE_PUBLISHABLE_KEY = (
+  process.env.SUPABASE_PUBLISHABLE_KEY ||
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  ''
+).trim();
+
+interface ServerUserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  phoneNumber: string;
+  phoneVerified: boolean;
+  role: 'BUYER' | 'SELLER' | 'ADMIN';
+  authProvider: 'google';
+  createdAt: string;
+  updatedAt: string;
 }
+const userProfileStore = new Map<string, ServerUserProfile>();
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const VALID_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -456,44 +469,58 @@ function getBearerToken(req: Request): string {
 }
 
 /**
- * Authoritatively verifies a Firebase Google ID token via Google Identity Toolkit
- * (works on all Firebase tiers with zero IAM / service account keys needed).
+ * Authoritatively verifies a Supabase Google OAuth access token against
+ * Supabase Auth (/auth/v1/user) using the project's publishable key.
  */
-async function verifyFirebaseGoogleToken(req: Request): Promise<VerifiedGoogleUser | null> {
-  const idToken = getBearerToken(req);
-  if (!idToken || !firebaseWebApiKey) return null;
+async function verifySupabaseGoogleToken(req: Request): Promise<VerifiedGoogleUser | null> {
+  const accessToken = getBearerToken(req);
+  if (
+    !accessToken ||
+    !SUPABASE_URL ||
+    !SUPABASE_PUBLISHABLE_KEY ||
+    SUPABASE_PUBLISHABLE_KEY.includes('[paste your')
+  ) {
+    return null;
+  }
   try {
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseWebApiKey)}`,
-      {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({idToken}),
-      }
-    );
+    const resp = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      method: 'GET',
+      headers: {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
     if (!resp.ok) return null;
-    const data = (await resp.json()) as {
-      users?: Array<{
-        localId?: string;
-        email?: string;
-        emailVerified?: boolean;
-        displayName?: string;
-        disabled?: boolean;
-        providerUserInfo?: Array<{providerId?: string}>;
-      }>;
+    const user = (await resp.json()) as {
+      id?: string;
+      email?: string;
+      email_confirmed_at?: string | null;
+      confirmed_at?: string | null;
+      banned_until?: string | null;
+      app_metadata?: {provider?: string; providers?: string[]};
+      user_metadata?: {full_name?: string; name?: string};
+      identities?: Array<{provider?: string}>;
     };
-    const user = data.users?.[0];
-    if (!user || user.disabled || !user.localId || !user.email) return null;
+    if (!user || !user.id || !user.email) return null;
+    if (user.banned_until && new Date(user.banned_until).getTime() > Date.now()) return null;
     const email = user.email.trim().toLowerCase();
-    const isGoogleProvider = Boolean(
-      user.providerUserInfo?.some((p) => p.providerId === 'google.com')
-    );
-    if (!isGoogleProvider || !user.emailVerified) return null;
+    const emailVerified = Boolean(user.email_confirmed_at || user.confirmed_at);
+    const provider = String(user.app_metadata?.provider || '').toLowerCase();
+    const providers = Array.isArray(user.app_metadata?.providers)
+      ? user.app_metadata.providers.map((p) => String(p).toLowerCase())
+      : [];
+    const hasGoogleIdentity = Array.isArray(user.identities)
+      ? user.identities.some((id) => String(id.provider || '').toLowerCase() === 'google')
+      : false;
+    const isGoogleProvider =
+      provider === 'google' || providers.includes('google') || hasGoogleIdentity;
+    if (!isGoogleProvider || !emailVerified) return null;
     return {
-      uid: user.localId,
+      uid: user.id,
       email,
       emailVerified: true,
-      displayName: user.displayName || email.split('@')[0],
+      displayName:
+        user.user_metadata?.full_name || user.user_metadata?.name || email.split('@')[0],
     };
   } catch {
     return null;
@@ -505,10 +532,10 @@ async function requireMasterAdmin(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  const googleUser = await verifyFirebaseGoogleToken(req);
+  const googleUser = await verifySupabaseGoogleToken(req);
   if (!googleUser) {
     res.status(401).json({
-      error: `Google/Gmail Sign-In required. Sign in with ${OFFICIAL_ADMIN_EMAIL}.`,
+      error: `Google/Gmail Sign-In via Supabase required. Sign in with ${OFFICIAL_ADMIN_EMAIL}.`,
     });
     return;
   }
@@ -527,7 +554,7 @@ async function requireSocietyManager(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  const googleUser = await verifyFirebaseGoogleToken(req);
+  const googleUser = await verifySupabaseGoogleToken(req);
   if (!googleUser) {
     res.status(401).json({
       error: 'Please sign in with your registered Google / Gmail account.',
@@ -740,11 +767,94 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({limit: '4mb'}));
 
-  // --- Admin Auth Status (Google / Gmail Sign-In ONLY) ---
+  // --- Public Supabase Auth Config (browser-safe publishable key only) ---
+  app.get('/api/auth/config', (_req, res) => {
+    const validKey =
+      SUPABASE_PUBLISHABLE_KEY && !SUPABASE_PUBLISHABLE_KEY.includes('[paste your')
+        ? SUPABASE_PUBLISHABLE_KEY
+        : '';
+    res.json({
+      supabaseUrl: SUPABASE_URL,
+      supabasePublishableKey: validKey,
+      configured: Boolean(SUPABASE_URL && validKey),
+    });
+  });
+
+  // --- Authenticated User Profile & +92 Escrow Phone Capture ---
+  app.get('/api/profile/me', async (req, res) => {
+    const googleUser = await verifySupabaseGoogleToken(req);
+    if (!googleUser) {
+      res.status(401).json({error: 'Google / Gmail Sign-In via Supabase required.'});
+      return;
+    }
+    const existing = userProfileStore.get(googleUser.uid);
+    if (existing) {
+      res.json({profile: existing});
+      return;
+    }
+    const now = new Date().toISOString();
+    const isAdmin = googleUser.email === OFFICIAL_ADMIN_EMAIL && googleUser.emailVerified;
+    const created: ServerUserProfile = {
+      uid: googleUser.uid,
+      displayName: clampString(googleUser.displayName, 100) || googleUser.email.split('@')[0],
+      email: googleUser.email.slice(0, 160),
+      phoneNumber: '',
+      phoneVerified: false,
+      role: isAdmin ? 'ADMIN' : 'BUYER',
+      authProvider: 'google',
+      createdAt: now,
+      updatedAt: now,
+    };
+    userProfileStore.set(googleUser.uid, created);
+    res.json({profile: created});
+  });
+
+  app.post('/api/profile/phone', async (req, res) => {
+    const googleUser = await verifySupabaseGoogleToken(req);
+    if (!googleUser) {
+      res.status(401).json({error: 'Google / Gmail Sign-In via Supabase required.'});
+      return;
+    }
+    const rawPhone = clampString(req.body?.phoneNumber, 20).replace(/[\s\-()]/g, '');
+    const normalized = /^\+923\d{9}$/.test(rawPhone)
+      ? rawPhone
+      : /^923\d{9}$/.test(rawPhone)
+      ? `+${rawPhone}`
+      : /^03\d{9}$/.test(rawPhone)
+      ? `+92${rawPhone.slice(1)}`
+      : '';
+    if (!normalized) {
+      res.status(400).json({error: 'Enter a valid Pakistani mobile number (+923XXXXXXXXX or 03XXXXXXXXX).'});
+      return;
+    }
+    const roleRaw = clampString(req.body?.role, 16).toUpperCase();
+    const isAdmin = googleUser.email === OFFICIAL_ADMIN_EMAIL && googleUser.emailVerified;
+    const now = new Date().toISOString();
+    const existing = userProfileStore.get(googleUser.uid);
+    const updated: ServerUserProfile = {
+      uid: googleUser.uid,
+      displayName:
+        existing?.displayName ||
+        clampString(googleUser.displayName, 100) ||
+        googleUser.email.split('@')[0],
+      email: googleUser.email.slice(0, 160),
+      phoneNumber: normalized,
+      phoneVerified: true,
+      role: isAdmin ? 'ADMIN' : roleRaw === 'SELLER' ? 'SELLER' : existing?.role || 'BUYER',
+      authProvider: 'google',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    userProfileStore.set(googleUser.uid, updated);
+    res.json({profile: updated});
+  });
+
+  // --- Admin Auth Status (Google / Gmail Sign-In ONLY via Supabase) ---
   app.get('/api/admin/status', (_req, res) => {
     res.json({
       officialEmail: OFFICIAL_ADMIN_EMAIL,
       googleOnly: true,
+      provider: 'supabase',
     });
   });
 
@@ -1215,7 +1325,7 @@ async function startServer() {
 
   // --- Authenticated Buyer Lead Notification (Routes instantly to Dedicated Society Manager) ---
   app.post('/api/leads/notify', async (req, res) => {
-    const googleUser = await verifyFirebaseGoogleToken(req);
+    const googleUser = await verifySupabaseGoogleToken(req);
     if (!googleUser) {
       res.status(401).json({error: 'Google Sign-In required to notify society manager.'});
       return;

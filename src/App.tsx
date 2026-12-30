@@ -78,9 +78,9 @@ async function fetchPublicSnapshotOverlay(): Promise<{
 const MainShell: React.FC = () => {
   const {
     authReady,
-    firebaseUser,
+    user,
     profile,
-    isAdminFirebase,
+    isAdmin,
     isAdminAuthorized,
     isManagerAuthorized,
     redirectAdminStatus,
@@ -219,7 +219,7 @@ const MainShell: React.FC = () => {
 
   // One-time guarded seed when verified Admin first connects to an empty Firestore database
   useEffect(() => {
-    if (!authReady || !isAdminFirebase || !firebaseUser || autoSeededRef.current) return;
+    if (!authReady || !isAdmin || !user || autoSeededRef.current) return;
     const alreadyInitialized =
       typeof window !== 'undefined' &&
       window.localStorage.getItem('gp_db_initialized') === '1';
@@ -228,7 +228,7 @@ const MainShell: React.FC = () => {
     fetchPublicSocieties()
       .then(async (existing) => {
         if (existing.length === 0) {
-          await seedInitialMarketplaceData(firebaseUser.uid);
+          await seedInitialMarketplaceData(user.uid);
           if (typeof window !== 'undefined') {
             window.localStorage.setItem('gp_db_initialized', '1');
           }
@@ -236,27 +236,27 @@ const MainShell: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [authReady, isAdminFirebase, firebaseUser, loadPublicData]);
+  }, [authReady, isAdmin, user, loadPublicData]);
 
   const loadMyActivity = useCallback(async () => {
-    if (!firebaseUser) return;
+    if (!user) return;
     try {
       const [ownProps, ownLeads] = await Promise.all([
-        fetchSellerOwnListings(firebaseUser.uid),
-        fetchBuyerLeads(firebaseUser.uid),
+        fetchSellerOwnListings(user.uid),
+        fetchBuyerLeads(user.uid),
       ]);
       setMyListings(ownProps);
       setMyLeads(ownLeads);
     } catch {
       // ignore if user just signed out
     }
-  }, [firebaseUser]);
+  }, [user]);
 
   useEffect(() => {
-    if (myActivityOpen && firebaseUser) {
+    if (myActivityOpen && user) {
       void loadMyActivity();
     }
-  }, [myActivityOpen, firebaseUser, loadMyActivity]);
+  }, [myActivityOpen, user, loadMyActivity]);
 
   const liveCountsBySociety = useMemo(() => {
     const map: Record<string, number> = {};
@@ -428,7 +428,7 @@ const MainShell: React.FC = () => {
 
             {profile ? (
               <div className="flex items-center gap-1.5">
-                {firebaseUser && (
+                {user && (
                   <button
                     type="button"
                     onClick={() => setMyActivityOpen(true)}
@@ -530,7 +530,7 @@ const MainShell: React.FC = () => {
           >
             Portal
           </button>
-          {firebaseUser && (
+          {user && (
             <button
               type="button"
               onClick={() => setMyActivityOpen(true)}

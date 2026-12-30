@@ -6,21 +6,21 @@ import {
   X,
 } from 'lucide-react';
 import {formatAuthError, useAuth} from '../contexts/AuthContext';
-import {OFFICIAL_ADMIN_EMAIL} from '../lib/firebase';
+import {OFFICIAL_ADMIN_EMAIL} from '../lib/supabase';
 import {isValidPkPhone, normalizePkPhone} from '../lib/formatters';
 import {UserRole} from '../types/realestate';
 
 const EMBLEM_SRC = '/assets/aistudio/logo_be58a49a.jpg';
 
 /* -------------------------------------------------------------------------- */
-/* 1. User Sign-In Modal (Google / Gmail ONLY)                                */
+/* 1. User Sign-In Modal (Supabase Google / Gmail OAuth ONLY)                 */
 /* -------------------------------------------------------------------------- */
 export const UserAuthModal: React.FC<{
   open: boolean;
   onClose: () => void;
   initialRole?: Exclude<UserRole, 'ADMIN'>;
 }> = ({open, onClose, initialRole = 'BUYER'}) => {
-  const {signInWithGoogle} = useAuth();
+  const {signInWithGoogle, supabaseConfigured} = useAuth();
   const [role, setRole] = useState<Exclude<UserRole, 'ADMIN'>>(initialRole);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -36,10 +36,9 @@ export const UserAuthModal: React.FC<{
   if (!open) return null;
 
   const handleGoogle = () => {
-    const authPromise = signInWithGoogle(role, 'user');
     setError('');
     setLoading(true);
-    authPromise
+    signInWithGoogle(role, 'user')
       .then(({redirected}) => {
         if (redirected) return;
         setLoading(false);
@@ -61,7 +60,7 @@ export const UserAuthModal: React.FC<{
             </div>
             <div>
               <h2 className="text-base font-bold leading-tight">Sign In to GREEN Properties</h2>
-              <p className="text-xs text-white/80">Google / Gmail Account Sign-In</p>
+              <p className="text-xs text-white/80">Google / Gmail Account Sign-In (Supabase)</p>
             </div>
           </div>
           <button
@@ -105,6 +104,12 @@ export const UserAuthModal: React.FC<{
             </div>
           </div>
 
+          {!supabaseConfigured && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+              Supabase Publishable Key is not set yet. Add <strong className="font-mono">SUPABASE_PUBLISHABLE_KEY</strong> in <strong>Settings &gt; Secrets</strong> and restart the server to activate Google Sign-In.
+            </div>
+          )}
+
           {error && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed">
               {error}
@@ -120,11 +125,11 @@ export const UserAuthModal: React.FC<{
             <span className="w-5 h-5 rounded-full bg-[#1F3B08] text-white text-xs font-bold flex items-center justify-center">
               G
             </span>
-            {loading ? 'Opening Google Sign-In...' : 'Continue with Google / Gmail'}
+            {loading ? 'Redirecting to Google Sign-In...' : 'Continue with Google / Gmail'}
           </button>
 
           <p className="text-[11px] text-[#5A6558] leading-relaxed text-center">
-            Only verified Google / Gmail accounts are accepted. After signing in, you&apos;ll add your mobile number once so GREEN Properties Escrow can coordinate viewings and transfers.
+            Only verified Google / Gmail accounts are accepted via Supabase Auth. After signing in, you&apos;ll add your mobile number once so GREEN Properties Escrow can coordinate viewings and transfers.
           </p>
         </div>
       </div>
@@ -224,7 +229,7 @@ export const MandatoryPhoneModal: React.FC = () => {
 };
 
 /* -------------------------------------------------------------------------- */
-/* 3. Admin Panel & Society Manager Gate (Google / Gmail Sign-In ONLY)        */
+/* 3. Admin Panel & Society Manager Gate (Supabase Google / Gmail OAuth ONLY) */
 /* -------------------------------------------------------------------------- */
 export const AdminGateModal: React.FC<{
   open: boolean;
@@ -234,8 +239,9 @@ export const AdminGateModal: React.FC<{
   initialPortal?: 'master' | 'manager';
 }> = ({open, onClose, onSuccess, onManagerSuccess, initialPortal = 'master'}) => {
   const {
-    firebaseUser,
-    isAdminFirebase,
+    user,
+    isAdmin,
+    supabaseConfigured,
     signInWithGoogle,
     verifyManagerAccess,
     redirectAuthError,
@@ -265,20 +271,19 @@ export const AdminGateModal: React.FC<{
   if (!open) return null;
 
   const handleMasterGoogleSignIn = () => {
-    const authPromise = signInWithGoogle('BUYER', 'admin');
     setError('');
     setNotice('');
     setLoading(true);
-    authPromise
-      .then(({isAdminEmail, redirected, user}) => {
+    signInWithGoogle('BUYER', 'admin')
+      .then(({isAdminEmail, redirected, user: signedInUser}) => {
         if (redirected) {
-          setNotice('Popup blocked by browser — redirecting to Google Sign-In...');
+          setNotice('Redirecting to Supabase Google Sign-In...');
           return;
         }
         setLoading(false);
         if (!isAdminEmail) {
           setError(
-            `Access Denied: "${user?.email || 'This account'}" is not authorized. Admin Panel is strictly locked to ${OFFICIAL_ADMIN_EMAIL}.`
+            `Access Denied: "${signedInUser?.email || 'This account'}" is not authorized. Admin Panel is strictly locked to ${OFFICIAL_ADMIN_EMAIL}.`
           );
           return;
         }
@@ -292,22 +297,21 @@ export const AdminGateModal: React.FC<{
   };
 
   const handleManagerGoogleSignIn = () => {
-    const authPromise = signInWithGoogle('BUYER', 'manager');
     setError('');
     setNotice('');
     setLoading(true);
-    authPromise
-      .then(async ({redirected, user}) => {
+    signInWithGoogle('BUYER', 'manager')
+      .then(async ({redirected, user: signedInUser}) => {
         if (redirected) {
-          setNotice('Popup blocked by browser — redirecting to Google Sign-In...');
+          setNotice('Redirecting to Supabase Google Sign-In...');
           return;
         }
-        const check = await verifyManagerAccess(user);
+        const check = await verifyManagerAccess();
         setLoading(false);
         if (!check.authorized) {
           setError(
             check.error ||
-              `"${user?.email || 'This Gmail'}" is not registered as an active Housing Society Manager.`
+              `"${signedInUser?.email || 'This Gmail'}" is not registered as an active Housing Society Manager.`
           );
           return;
         }
@@ -328,12 +332,12 @@ export const AdminGateModal: React.FC<{
   const handleContinueExistingManager = async () => {
     setError('');
     setLoading(true);
-    const check = await verifyManagerAccess(firebaseUser);
+    const check = await verifyManagerAccess();
     setLoading(false);
     if (!check.authorized) {
       setError(
         check.error ||
-          `"${firebaseUser?.email || 'This Gmail'}" is not registered as an active Society Manager.`
+          `"${user?.email || 'This Gmail'}" is not registered as an active Society Manager.`
       );
       return;
     }
@@ -353,7 +357,7 @@ export const AdminGateModal: React.FC<{
               <h2 className="text-base font-bold leading-tight">
                 {portal === 'master' ? 'Admin Panel Sign-In' : 'Society Manager Portal'}
               </h2>
-              <p className="text-xs text-white/75">Google / Gmail Sign-In Only</p>
+              <p className="text-xs text-white/75">Supabase Google / Gmail Sign-In Only</p>
             </div>
           </div>
           <button
@@ -403,6 +407,12 @@ export const AdminGateModal: React.FC<{
             </button>
           </div>
 
+          {!supabaseConfigured && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+              Supabase Publishable Key is not set yet. Add <strong className="font-mono">SUPABASE_PUBLISHABLE_KEY</strong> in <strong>Settings &gt; Secrets</strong> and restart the server to enable Google Sign-In.
+            </div>
+          )}
+
           {notice && (
             <div className="p-3 rounded-xl bg-[#6BB11E]/15 border border-[#6BB11E]/35 text-xs text-[#1F3B08] leading-relaxed">
               {notice}
@@ -427,13 +437,13 @@ export const AdminGateModal: React.FC<{
                 </div>
               </div>
 
-              {isAdminFirebase && (
+              {isAdmin && (
                 <button
                   type="button"
                   onClick={handleContinueExistingMaster}
                   className="w-full py-2.5 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white text-sm font-bold transition-colors cursor-pointer"
                 >
-                  Open Admin Panel ({firebaseUser?.email})
+                  Open Admin Panel ({user?.email})
                 </button>
               )}
 
@@ -446,7 +456,7 @@ export const AdminGateModal: React.FC<{
                 <span className="w-5 h-5 rounded-full bg-[#1F3B08] text-white text-xs font-bold flex items-center justify-center">
                   G
                 </span>
-                {loading ? 'Signing in...' : isAdminFirebase ? 'Switch Google Account' : 'Sign in with Google / Gmail'}
+                {loading ? 'Redirecting...' : isAdmin ? 'Switch Google Account' : 'Sign in with Google / Gmail'}
               </button>
             </div>
           ) : (
@@ -458,14 +468,14 @@ export const AdminGateModal: React.FC<{
                 </div>
               </div>
 
-              {firebaseUser && (
+              {user && (
                 <button
                   type="button"
                   disabled={loading}
                   onClick={() => void handleContinueExistingManager()}
                   className="w-full py-2.5 px-4 rounded-xl bg-[#1F3B08] hover:bg-[#0F3A1A] text-white text-sm font-bold transition-colors disabled:opacity-60 cursor-pointer"
                 >
-                  {loading ? 'Checking access...' : `Continue as ${firebaseUser.email}`}
+                  {loading ? 'Checking access...' : `Continue as ${user.email}`}
                 </button>
               )}
 
@@ -478,19 +488,19 @@ export const AdminGateModal: React.FC<{
                 <span className="w-5 h-5 rounded-full bg-[#1F3B08] text-white text-xs font-bold flex items-center justify-center">
                   G
                 </span>
-                {loading ? 'Opening Google Sign-In...' : firebaseUser ? 'Switch Google Account' : 'Sign in with Google / Gmail'}
+                {loading ? 'Redirecting...' : user ? 'Switch Google Account' : 'Sign in with Google / Gmail'}
               </button>
             </div>
           )}
 
-          {firebaseUser && (
+          {user && (
             <div className="pt-2 border-t border-[#1F3B08]/10 text-center">
               <button
                 type="button"
                 onClick={() => void logout()}
                 className="text-xs font-medium text-[#5A6558] hover:text-[#111111] underline cursor-pointer"
               >
-                Sign out ({firebaseUser.email})
+                Sign out ({user.email})
               </button>
             </div>
           )}

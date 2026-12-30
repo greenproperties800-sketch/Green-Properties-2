@@ -43,7 +43,7 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
   onRequireAuth,
   onSubmitted,
 }) => {
-  const {firebaseUser, profile} = useAuth();
+  const {user, profile} = useAuth();
   const activeSocieties = useMemo(
     () => societies.filter((s) => !s.isComingSoon && (s.allowSellFlow || s.allowRentFlow)),
     [societies]
@@ -216,7 +216,7 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
     e.preventDefault();
     setError('');
 
-    if (!firebaseUser || !profile?.phoneVerified) {
+    if (!user || !profile?.phoneVerified) {
       onRequireAuth();
       return;
     }
@@ -297,7 +297,7 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
           mapLat,
           mapLng,
           mapsUrl: finalMapsUrl,
-          sellerId: firebaseUser.uid,
+          sellerId: user.uid,
           status: 'PENDING',
           isApproved: false,
           isRejected: false,
@@ -306,7 +306,7 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
         },
         {
           listingId,
-          sellerId: firebaseUser.uid,
+          sellerId: user.uid,
           sellerName: profile.displayName,
           sellerPhone: profile.phoneNumber,
           sellerEmail: profile.email || '',
@@ -350,7 +350,7 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
 
         {/* Modal Body */}
         <div className="p-5 sm:p-6 overflow-y-auto space-y-5">
-          {!firebaseUser ? (
+          {!user ? (
             <div className="py-8 text-center space-y-4">
               <Lock className="w-10 h-10 text-[#1F3B08] mx-auto" />
               <div>
@@ -358,7 +358,7 @@ export const SellPropertyModal: React.FC<SellPropertyModalProps> = ({
                   Sign In & +92 Verification Required
                 </h3>
                 <p className="mt-1 text-sm text-[#5A6558] max-w-md mx-auto">
-                  Verify your account with Google/Facebook and your +92 mobile number before submitting a property to our Admin Audit Queue.
+                  Verify your account with Google / Gmail (Supabase Auth) and your +92 mobile number before submitting a property to our Admin Audit Queue.
                 </p>
               </div>
               <button

@@ -19,7 +19,7 @@ export const EscrowInterestModal: React.FC<EscrowInterestModalProps> = ({
   onClose,
   onRequireAuth,
 }) => {
-  const {firebaseUser, profile, getIdToken} = useAuth();
+  const {user, profile, getIdToken} = useAuth();
   const [message, setMessage] = useState(
     'I would like to schedule an agency-verified viewing and review NDC / transfer paperwork.'
   );
@@ -32,7 +32,7 @@ export const EscrowInterestModal: React.FC<EscrowInterestModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!firebaseUser || !profile?.phoneVerified) {
+    if (!user || !profile?.phoneVerified) {
       onRequireAuth();
       return;
     }
@@ -52,7 +52,7 @@ export const EscrowInterestModal: React.FC<EscrowInterestModalProps> = ({
         listingSummary,
         societyId: listing.societyId,
         societyName: listing.societyName,
-        buyerId: firebaseUser.uid,
+        buyerId: user.uid,
         buyerName: profile.displayName,
         buyerPhone: profile.phoneNumber,
         message: trimmedMessage,
@@ -171,7 +171,7 @@ export const EscrowInterestModal: React.FC<EscrowInterestModalProps> = ({
                 Back to Marketplace
               </button>
             </div>
-          ) : !firebaseUser ? (
+          ) : !user ? (
             <div className="space-y-3 pt-1">
               <p className="text-xs text-[#5A6558]">
                 Sign in and verify your +92 mobile number to send an official escrow inquiry to GREEN Properties.
