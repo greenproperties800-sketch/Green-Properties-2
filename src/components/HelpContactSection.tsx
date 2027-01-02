@@ -12,8 +12,8 @@ export const HelpContactSection: React.FC<{
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
 
   return (
-    <section className="max-w-5xl mx-auto px-4 sm:px-6 py-8 pb-28 space-y-6">
-      <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-6 sm:p-8 space-y-5">
+    <section className="max-w-5xl w-full mx-auto px-3 sm:px-6 py-5 sm:py-8 pb-8 md:pb-16 space-y-6 overflow-x-hidden">
+      <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-4 sm:p-8 space-y-5 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-[#111111]">

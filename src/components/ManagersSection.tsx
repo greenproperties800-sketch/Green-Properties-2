@@ -101,16 +101,16 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({
   }, [managers, searchQuery, societyFilter]);
 
   return (
-    <section className="max-w-7xl mx-auto px-4 sm:px-6 py-6 pb-28 space-y-5">
-      <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 sm:p-6 shadow-xs space-y-4">
+    <section className="max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-8 md:pb-16 space-y-5 overflow-x-hidden">
+      <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-4 sm:p-6 shadow-xs space-y-4 overflow-hidden">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <UserCheck className="w-5 h-5 text-[#1F3B08]" />
-              <h1 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#111111]">
+              <UserCheck className="w-5 h-5 text-[#1F3B08] shrink-0" />
+              <h1 className="text-base sm:text-xl font-extrabold tracking-tight text-[#111111] leading-snug">
                 ASSIGNED HOUSING SOCIETY MANAGERS
               </h1>
-              <span className="text-xs font-semibold text-[#1F3B08] bg-[#6BB11E]/15 px-2 py-0.5 rounded-md tabular-nums">
+              <span className="text-xs font-semibold text-[#1F3B08] bg-[#6BB11E]/15 px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap shrink-0">
                 {managers.filter((m) => m.isActive).length} Active
               </span>
             </div>
@@ -199,11 +199,11 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({
           {activeManagers.map((mgr) => (
             <article
               key={mgr.id}
-              className="bg-white rounded-2xl border border-[#1F3B08]/12 p-5 shadow-xs hover:border-[#6BB11E] transition-colors flex flex-col justify-between gap-4"
+              className="w-full min-w-0 overflow-hidden bg-white rounded-2xl border border-[#1F3B08]/12 p-4 sm:p-5 shadow-xs hover:border-[#6BB11E] transition-colors flex flex-col justify-between gap-4"
             >
-              <div className="space-y-3">
+              <div className="space-y-3 min-w-0">
                 {/* Header: Photo + Name + Assigned Society */}
-                <div className="flex items-start gap-3.5">
+                <div className="flex items-start gap-3 sm:gap-3.5 min-w-0">
                   <ManagerAvatar name={mgr.fullName} photoUrl={mgr.photoUrl} size="lg" />
                   <div className="min-w-0 flex-1 space-y-1">
                     <h2 className="text-base font-extrabold text-[#111111] leading-snug break-words">
@@ -212,7 +212,7 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({
                     <button
                       type="button"
                       onClick={() => onViewSociety(mgr.societyId)}
-                      className="inline-flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded-md bg-[#6BB11E]/15 text-[#1F3B08] hover:bg-[#6BB11E]/25 text-[11px] font-bold transition-colors cursor-pointer max-w-full"
+                      className="inline-flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded-md bg-[#6BB11E]/15 text-[#1F3B08] hover:bg-[#6BB11E]/25 text-[11px] font-bold transition-colors cursor-pointer max-w-full min-w-0"
                     >
                       <SocietyLogo
                         societyId={mgr.societyId}
@@ -230,17 +230,17 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({
 
                 {/* Description */}
                 {mgr.description && (
-                  <p className="text-xs text-[#374135] leading-relaxed bg-[#F5F7F4] rounded-xl p-3 border border-[#1F3B08]/8">
+                  <p className="text-xs text-[#374135] leading-relaxed bg-[#F5F7F4] rounded-xl p-3 border border-[#1F3B08]/8 break-words">
                     {mgr.description}
                   </p>
                 )}
 
                 {/* Contact & Office Details */}
-                <div className="space-y-2 text-xs">
+                <div className="space-y-2 text-xs min-w-0">
                   {mgr.officeAddress && (
-                    <div className="flex items-start gap-2 text-[#374135]">
+                    <div className="flex items-start gap-2 text-[#374135] min-w-0">
                       <MapPin className="w-3.5 h-3.5 text-[#1F3B08] shrink-0 mt-0.5" />
-                      <span>{mgr.officeAddress}</span>
+                      <span className="break-words min-w-0">{mgr.officeAddress}</span>
                     </div>
                   )}
                   {mgr.phoneNumber && (

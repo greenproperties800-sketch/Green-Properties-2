@@ -66,16 +66,16 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
     : [];
 
   return (
-    <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-4">
+    <section className="max-w-7xl w-full mx-auto px-3 sm:px-6 pt-4 sm:pt-5 pb-4 overflow-x-hidden">
       {/* Section Header + Live Search */}
-      <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-4 sm:p-5 shadow-xs">
+      <div className="bg-white rounded-2xl border border-[#1F3B08]/12 p-3.5 sm:p-5 shadow-xs overflow-hidden">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#111111]">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-base sm:text-xl font-extrabold tracking-tight text-[#111111] leading-snug">
                 SELECT HOUSING SOCIETY
               </h1>
-              <span className="text-xs font-semibold text-[#1F3B08] bg-[#6BB11E]/15 px-2 py-0.5 rounded-md tabular-nums">
+              <span className="text-xs font-semibold text-[#1F3B08] bg-[#6BB11E]/15 px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap shrink-0">
                 {societies.length} Verified
               </span>
             </div>
@@ -145,32 +145,32 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
                   onClick={() =>
                     onSelectSociety(isSelected ? 'ALL' : soc.id)
                   }
-                  className={`text-left rounded-xl p-4 border transition-all cursor-pointer flex flex-col justify-between ${
+                  className={`w-full min-w-0 overflow-hidden text-left rounded-xl p-3.5 sm:p-4 border transition-all cursor-pointer flex flex-col justify-between ${
                     isSelected
                       ? 'bg-[#1F3B08]/[0.03] border-[#1F3B08] ring-1 ring-[#1F3B08]'
                       : 'bg-white border-[#1F3B08]/12 hover:border-[#6BB11E] hover:shadow-sm'
                   }`}
                 >
-                  <div>
+                  <div className="min-w-0 w-full">
                     {/* Top Row: Society Logo + Name + City + Live/Coming Soon */}
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
                         <SocietyLogo
                           societyId={soc.id}
                           societyName={soc.name}
                           logoUrl={soc.logoUrl}
                           size="lg"
                         />
-                        <div className="min-w-0">
-                          <h2 className="text-base font-bold text-[#111111] leading-snug">
+                        <div className="min-w-0 flex-1">
+                          <h2 className="text-sm sm:text-base font-bold text-[#111111] leading-snug break-words">
                             {soc.name}
                           </h2>
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#5A6558] mt-0.5">
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] sm:text-xs text-[#5A6558] mt-0.5 min-w-0">
                             <MapPin className="w-3.5 h-3.5 text-[#1F3B08] shrink-0" />
-                            <span>{soc.city}</span>
+                            <span className="truncate">{soc.city}</span>
                             <span aria-hidden="true">·</span>
-                            <span className="tabular-nums">
-                              {soc.developedBlocks.length} Dev / {soc.underDevelopedBlocks.length} Under-Dev Blocks
+                            <span className="tabular-nums break-words">
+                              {soc.developedBlocks.length} Dev / {soc.underDevelopedBlocks.length} Under-Dev
                             </span>
                           </div>
                         </div>
@@ -201,12 +201,12 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
                                 size="sm"
                               />
                               <div className="min-w-0 flex-1 space-y-0.5">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-bold text-[#111111] truncate">
+                                <div className="flex items-center justify-between gap-2 min-w-0">
+                                  <span className="font-bold text-[#111111] truncate min-w-0">
                                     {primaryMgr.fullName}
                                   </span>
                                   {socMgrs.length > 1 && (
-                                    <span className="text-[10px] font-bold text-[#1F3B08] bg-[#6BB11E]/20 px-1.5 py-0.5 rounded shrink-0">
+                                    <span className="text-[10px] font-bold text-[#1F3B08] bg-[#6BB11E]/20 px-1.5 py-0.5 rounded whitespace-nowrap shrink-0">
                                       +{socMgrs.length - 1} more
                                     </span>
                                   )}
@@ -249,33 +249,33 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
                     })()}
 
                     {/* Official Society Credentials */}
-                    <div className="mt-3 pt-2.5 border-t border-[#1F3B08]/8 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
-                      <div className="flex items-center gap-1 text-[#1F3B08] font-semibold truncate">
+                    <div className="mt-3 pt-2.5 border-t border-[#1F3B08]/8 grid grid-cols-2 gap-x-2.5 gap-y-1.5 text-[11px] min-w-0">
+                      <div className="flex items-center gap-1 text-[#1F3B08] font-semibold min-w-0">
                         <ShieldCheck className="w-3.5 h-3.5 text-[#6BB11E] shrink-0" />
                         <span className="truncate">{soc.approvalAuthority}</span>
                       </div>
                       {soc.nocNumber ? (
-                        <div className="text-[#5A6558] truncate font-mono">
+                        <div className="text-[#5A6558] truncate font-mono min-w-0 text-right">
                           NOC: <span className="text-[#111111]">{soc.nocNumber}</span>
                         </div>
                       ) : (
-                        <div className="text-right text-[#1F3B08] font-semibold">
+                        <div className="text-right text-[#1F3B08] font-semibold whitespace-nowrap shrink-0">
                           {isSelected ? 'Selected' : 'View Listings →'}
                         </div>
                       )}
-                      <div className="col-span-2 text-[#5A6558] truncate">
+                      <div className="col-span-2 text-[#5A6558] truncate min-w-0">
                         Site Office: <span className="text-[#111111]">{soc.transferOffice}</span>
                       </div>
                       {(soc.helpline || soc.nocNumber) && (
-                        <div className="col-span-2 flex items-center justify-between text-[#5A6558]">
+                        <div className="col-span-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[#5A6558] min-w-0">
                           {soc.helpline ? (
-                            <span>
+                            <span className="truncate min-w-0">
                               Helpline: <strong className="text-[#111111] font-mono">{soc.helpline}</strong>
                             </span>
                           ) : (
                             <span />
                           )}
-                          <span className="text-[#1F3B08] font-semibold">
+                          <span className="text-[#1F3B08] font-semibold whitespace-nowrap shrink-0">
                             {isSelected ? 'Selected' : 'View Listings →'}
                           </span>
                         </div>
@@ -395,34 +395,34 @@ export const SocietySelectorSection: React.FC<SocietySelectorSectionProps> = ({
                     return (
                       <div
                         key={mgr.id}
-                        className="p-4 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 flex flex-col sm:flex-row gap-3.5 text-xs"
+                        className="p-3.5 sm:p-4 rounded-xl bg-[#F5F7F4] border border-[#1F3B08]/12 flex flex-col sm:flex-row gap-3 sm:gap-3.5 text-xs min-w-0 overflow-hidden"
                       >
                         <ManagerAvatar name={mgr.fullName} photoUrl={mgr.photoUrl} size="lg" />
                         <div className="min-w-0 flex-1 space-y-1.5">
-                          <div>
-                            <h4 className="text-sm font-extrabold text-[#111111]">
+                          <div className="min-w-0">
+                            <h4 className="text-sm font-extrabold text-[#111111] truncate">
                               {mgr.fullName}
                             </h4>
-                            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1F3B08]">
+                            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1F3B08] max-w-full min-w-0">
                               <SocietyLogo
                                 societyId={mgr.societyId}
                                 societyName={mgr.societyName}
                                 societies={societies}
                                 size="xs"
                               />
-                              <span>Assigned Manager · {mgr.societyName}</span>
+                              <span className="truncate">Assigned Manager · {mgr.societyName}</span>
                             </div>
                           </div>
                           {mgr.description && (
-                            <p className="text-[#374135] leading-relaxed">
+                            <p className="text-[#374135] leading-relaxed break-words">
                               {mgr.description}
                             </p>
                           )}
-                          <div className="space-y-1 pt-1">
+                          <div className="space-y-1 pt-1 min-w-0">
                             {mgr.officeAddress && (
-                              <div className="flex items-start gap-1.5 text-[#374135]">
+                              <div className="flex items-start gap-1.5 text-[#374135] min-w-0">
                                 <MapPin className="w-3.5 h-3.5 text-[#1F3B08] shrink-0 mt-0.5" />
-                                <span>{mgr.officeAddress}</span>
+                                <span className="break-words min-w-0">{mgr.officeAddress}</span>
                               </div>
                             )}
                             {mgr.phoneNumber && (

@@ -1,12 +1,17 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ClipboardList,
+  HelpCircle,
+  Home,
   LogOut,
+  Menu,
+  Plus,
   PlusCircle,
   ShieldCheck,
   Sparkles,
   UserCog,
   User as UserIcon,
+  Users,
   X,
 } from 'lucide-react';
 import {AdminDashboard} from './components/AdminDashboard';
@@ -109,6 +114,7 @@ const MainShell: React.FC = () => {
   const [interestedListing, setInterestedListing] = useState<PropertyListing | null>(null);
   const [myActivityOpen, setMyActivityOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [myListings, setMyListings] = useState<PropertyListing[]>([]);
   const [myLeads, setMyLeads] = useState<BuyerLead[]>([]);
 
@@ -341,36 +347,57 @@ const MainShell: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F5F7F4] text-[#111111]">
+    <div className="min-h-screen w-full overflow-x-hidden flex flex-col bg-[#F5F7F4] text-[#111111]">
       <OfflineBanner />
 
       {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-40 bg-[#1F3B08] text-white border-b border-white/10 shadow-xs">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-40 w-full bg-[#1F3B08] text-white border-b border-white/10 shadow-xs">
+        <div className="max-w-7xl w-full mx-auto px-3 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-2 md:gap-4 min-w-0">
           {/* Brand Logo inside Pure White Container */}
           <button
             type="button"
             onClick={() => setView('marketplace')}
-            className="flex items-center gap-2.5 text-left shrink-0 cursor-pointer"
+            className="flex items-center gap-2 md:gap-2.5 text-left min-w-0 shrink cursor-pointer"
           >
-            <div className="w-11 h-11 rounded-xl bg-white p-0.5 flex items-center justify-center shadow-xs shrink-0 overflow-hidden">
+            <div className="w-9 h-9 md:w-11 md:h-11 rounded-xl bg-white p-0.5 flex items-center justify-center shadow-xs shrink-0 overflow-hidden">
               <img
                 src={EMBLEM_SRC}
                 alt="GREEN PROPERTIES — Real Estate Company"
                 className="w-full h-full object-contain"
               />
             </div>
-            <div className="leading-tight">
-              <div className="text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap">
+            <div className="leading-tight min-w-0">
+              <div className="text-sm sm:text-base font-extrabold tracking-tight text-white truncate">
                 GREEN PROPERTIES
               </div>
-              <div className="text-[11px] font-medium text-[#6BB11E] whitespace-nowrap">
+              <div className="text-[10px] md:text-[11px] font-medium text-[#6BB11E] truncate">
                 greenproperties.pk
               </div>
             </div>
           </button>
 
-          {/* Navigation Tabs */}
+          {/* Mobile (< md) Right Control: Single Compact Profile/Menu Button */}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="Open profile and menu"
+            className="md:hidden relative inline-flex items-center justify-center gap-1.5 h-10 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white shrink-0 cursor-pointer"
+          >
+            {user ? (
+              <UserIcon className="w-5 h-5 text-[#6BB11E]" />
+            ) : (
+              <Menu className="w-5 h-5 text-white" />
+            )}
+            <span className="text-xs font-bold whitespace-nowrap">Menu</span>
+            {user && (
+              <span
+                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#6BB11E] ring-2 ring-[#1F3B08]"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
+          {/* Desktop Navigation Tabs */}
           <nav className="hidden md:flex items-center gap-5 text-sm font-semibold">
             <button
               type="button"
@@ -422,8 +449,8 @@ const MainShell: React.FC = () => {
             </button>
           </nav>
 
-          {/* Right Action Controls: PWA Install, Auth/Profile, Top-Right Admin Panel */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Desktop Right Action Controls: PWA Install, Auth/Profile, Top-Right Admin Panel */}
+          <div className="hidden md:flex items-center gap-2 shrink-0">
             <PWAInstallButton />
 
             {profile ? (
@@ -485,65 +512,10 @@ const MainShell: React.FC = () => {
           </div>
         </div>
 
-        {/* Mobile Quick Nav Row */}
-        <div className="md:hidden flex items-center justify-around border-t border-white/10 py-1.5 text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => setView('marketplace')}
-            className={view === 'marketplace' ? 'text-[#6BB11E]' : 'text-white/80'}
-          >
-            Marketplace
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('managers')}
-            className={view === 'managers' ? 'text-[#6BB11E]' : 'text-white/80'}
-          >
-            Managers
-          </button>
-          <button
-            type="button"
-            onClick={handleOpenSellFlow}
-            className="text-white/90"
-          >
-            Sell
-          </button>
-          <button
-            type="button"
-            onClick={() => setAiOpen(true)}
-            className="inline-flex items-center gap-1 text-[#C8E9A0] font-bold"
-          >
-            <Sparkles className="w-3 h-3 text-[#6BB11E]" />
-            Ask AI
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('help')}
-            className={view === 'help' ? 'text-[#6BB11E]' : 'text-white/80'}
-          >
-            Help
-          </button>
-          <button
-            type="button"
-            onClick={handleOpenManager}
-            className="text-white/90"
-          >
-            Portal
-          </button>
-          {user && (
-            <button
-              type="button"
-              onClick={() => setMyActivityOpen(true)}
-              className="text-white/85"
-            >
-              My Posts
-            </button>
-          )}
-        </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1">
+      <main className="flex-1 w-full overflow-x-hidden pb-20 md:pb-0">
         {redirectAuthError && !adminGateOpen && (
           <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
             <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700 flex items-center justify-between gap-3">
@@ -599,8 +571,8 @@ const MainShell: React.FC = () => {
         )}
       </main>
 
-      {/* Bottom Action Zone: Centered SELL CTA cleanly positioned above Compact Social Footer */}
-      <div className="sticky bottom-0 z-30 pointer-events-none">
+      {/* Desktop Bottom Action Zone & Social Footer */}
+      <div className="hidden md:block sticky bottom-0 z-30 pointer-events-none">
         <div className="flex justify-center pb-2 pointer-events-none">
           <button
             type="button"
@@ -647,6 +619,259 @@ const MainShell: React.FC = () => {
           </div>
         </footer>
       </div>
+
+      {/* Mobile Compact Social Footer (scrolls cleanly above bottom nav) */}
+      <footer className="md:hidden bg-[#0F3A1A] text-white border-t border-white/10 px-4 py-4 pb-24 text-[11px] space-y-2 w-full overflow-hidden">
+        <div className="text-white/80 font-medium text-center">
+          © 2026 GREEN PROPERTIES · <strong className="text-white">greenproperties.pk</strong>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 font-semibold">
+          <a
+            href="https://www.youtube.com/@greenpropertiesusmanmalik"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-white/90 hover:text-[#6BB11E] whitespace-nowrap"
+          >
+            YouTube
+          </a>
+          <a
+            href="https://www.facebook.com/greenproperties800"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-white/90 hover:text-[#6BB11E] whitespace-nowrap"
+          >
+            Facebook
+          </a>
+          <a
+            href="https://www.tiktok.com/@greenpropertiesusmanmalik"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-white/90 hover:text-[#6BB11E] whitespace-nowrap"
+          >
+            TikTok
+          </a>
+        </div>
+      </footer>
+
+      {/* Fixed Mobile Bottom Navigation Bar (OLX/Facebook Native App Style) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-50 bg-white/98 backdrop-blur-md border-t border-[#1F3B08]/15 shadow-[0_-4px_20px_rgba(15,58,26,0.08)] safe-bottom"
+      >
+        <div className="grid grid-cols-5 items-end h-16 px-1">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setView('marketplace');
+              window.scrollTo({top: 0, behavior: 'smooth'});
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full min-w-0 cursor-pointer transition-colors ${
+              view === 'marketplace' && !aiOpen && !mobileMenuOpen
+                ? 'text-[#1F3B08]'
+                : 'text-[#5A6558]'
+            }`}
+          >
+            <Home className="w-5 h-5" />
+            <span className="text-[10px] font-bold leading-none truncate">Home</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setView('managers');
+              window.scrollTo({top: 0, behavior: 'smooth'});
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full min-w-0 cursor-pointer transition-colors ${
+              view === 'managers' && !aiOpen && !mobileMenuOpen
+                ? 'text-[#1F3B08]'
+                : 'text-[#5A6558]'
+            }`}
+          >
+            <Users className="w-5 h-5" />
+            <span className="text-[10px] font-bold leading-none truncate">Managers</span>
+          </button>
+
+          {/* Prominent Center "+" Sell Button */}
+          <div className="flex flex-col items-center justify-end pb-1.5 h-full">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                handleOpenSellFlow();
+              }}
+              aria-label="Sell Property"
+              className="-mt-6 w-14 h-14 rounded-full bg-[#1F3B08] hover:bg-[#0F3A1A] text-white border-4 border-white ring-2 ring-[#6BB11E] shadow-lg flex items-center justify-center active:scale-95 transition-transform cursor-pointer"
+            >
+              <Plus className="w-7 h-7 stroke-[2.75] text-[#6BB11E]" />
+            </button>
+            <span className="text-[10px] font-extrabold text-[#1F3B08] leading-none mt-0.5">
+              Sell
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setAiOpen(true);
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full min-w-0 cursor-pointer transition-colors ${
+              aiOpen ? 'text-[#1F3B08]' : 'text-[#5A6558]'
+            }`}
+          >
+            <Sparkles className="w-5 h-5 text-[#6BB11E]" />
+            <span className="text-[10px] font-bold leading-none truncate">Ask AI</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full min-w-0 cursor-pointer transition-colors ${
+              mobileMenuOpen || view === 'help' ? 'text-[#1F3B08]' : 'text-[#5A6558]'
+            }`}
+          >
+            {user ? <UserIcon className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            <span className="text-[10px] font-bold leading-none truncate">
+              {user ? 'Profile' : 'Menu'}
+            </span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Mobile Slide-Up Profile / Menu Sheet */}
+      {mobileMenuOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-[60] bg-black/50 backdrop-blur-[2px] flex items-end"
+          onClick={() => setMobileMenuOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Account and navigation menu"
+        >
+          <div
+            className="w-full rounded-t-3xl bg-white shadow-2xl border-t border-[#1F3B08]/15 overflow-hidden safe-bottom"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Sheet Handle & Header */}
+            <div className="pt-2.5 pb-3 px-5 bg-[#1F3B08] text-white">
+              <div className="w-10 h-1 rounded-full bg-white/30 mx-auto mb-3" />
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-full bg-white/15 border border-[#6BB11E]/50 flex items-center justify-center shrink-0">
+                    <UserIcon className="w-5 h-5 text-[#6BB11E]" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-extrabold truncate">
+                      {profile ? profile.displayName : 'GREEN Properties Account'}
+                    </div>
+                    <div className="text-[11px] text-white/75 truncate">
+                      {profile ? profile.email : 'Sign in with Google / Gmail'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Close menu"
+                  className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 shrink-0 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 space-y-2.5 max-h-[70vh] overflow-y-auto">
+              {/* Install App Button (automatically hides if standalone / unsupported) */}
+              <div className="flex justify-start [&>button]:w-full [&>button]:justify-center [&>button]:py-2.5 [&>button]:rounded-xl [&>button]:text-sm">
+                <PWAInstallButton />
+              </div>
+
+              {!profile ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setAuthInitialRole('BUYER');
+                    setAuthModalOpen(true);
+                  }}
+                  className="w-full py-3 px-4 rounded-xl bg-[#1F3B08] text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <UserIcon className="w-4 h-4 text-[#6BB11E]" />
+                  Login / Sign In with Google
+                </button>
+              ) : null}
+
+              <div className="grid grid-cols-1 gap-1.5 pt-1">
+                {user && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setMyActivityOpen(true);
+                    }}
+                    className="w-full px-4 py-3 rounded-xl bg-[#F5F7F4] hover:bg-[#6BB11E]/15 border border-[#1F3B08]/10 text-left text-sm font-semibold text-[#111111] flex items-center gap-3 cursor-pointer"
+                  >
+                    <ClipboardList className="w-4 h-4 text-[#1F3B08] shrink-0" />
+                    My Posts &amp; Inquiries
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleOpenManager();
+                  }}
+                  className="w-full px-4 py-3 rounded-xl bg-[#F5F7F4] hover:bg-[#6BB11E]/15 border border-[#1F3B08]/10 text-left text-sm font-semibold text-[#111111] flex items-center gap-3 cursor-pointer"
+                >
+                  <UserCog className="w-4 h-4 text-[#1F3B08] shrink-0" />
+                  Manager Portal
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setView('help');
+                    window.scrollTo({top: 0, behavior: 'smooth'});
+                  }}
+                  className="w-full px-4 py-3 rounded-xl bg-[#F5F7F4] hover:bg-[#6BB11E]/15 border border-[#1F3B08]/10 text-left text-sm font-semibold text-[#111111] flex items-center gap-3 cursor-pointer"
+                >
+                  <HelpCircle className="w-4 h-4 text-[#1F3B08] shrink-0" />
+                  Help &amp; Contact
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleOpenAdmin();
+                  }}
+                  className="w-full px-4 py-3 rounded-xl bg-[#0F3A1A] border border-[#6BB11E]/50 text-left text-sm font-bold text-white flex items-center gap-3 cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4 text-[#6BB11E] shrink-0" />
+                  Admin Panel
+                </button>
+
+                {profile && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      void logout();
+                    }}
+                    className="w-full px-4 py-3 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-left text-sm font-semibold text-red-700 flex items-center gap-3 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4 shrink-0" />
+                    Sign Out
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modals & Middleware */}
       <UserAuthModal

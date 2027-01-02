@@ -432,7 +432,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({
           type="button"
           onClick={() => onOpenChange(true)}
           aria-label="Open AI Real Estate Consultant"
-          className="fixed bottom-16 right-4 sm:bottom-14 sm:right-6 z-40 group flex items-center gap-2.5 pl-3.5 pr-3.5 sm:pr-4 py-3 rounded-full bg-[#1F3B08] hover:bg-[#0F3A1A] text-white shadow-2xl border-2 border-[#6BB11E] transition-all hover:-translate-y-0.5 cursor-pointer"
+          className="hidden md:flex fixed bottom-14 right-6 z-40 group items-center gap-2.5 pl-3.5 pr-4 py-3 rounded-full bg-[#1F3B08] hover:bg-[#0F3A1A] text-white shadow-2xl border-2 border-[#6BB11E] transition-all hover:-translate-y-0.5 cursor-pointer"
         >
           <span className="relative flex items-center justify-center w-8 h-8 rounded-full bg-[#6BB11E] text-[#0F3A1A]">
             <Sparkles className="w-4 h-4 stroke-[2.5]" />
